@@ -369,6 +369,8 @@ class CTraderClient {
     this.broker = '';
     this.symbolsByName = new Map(); // UPPER_NAME -> { symbolId, symbolName, digits, description }
     this.symbolsById = new Map(); // symbolId -> entry
+    this.symbolsLoadedFromDisk = false;
+    this.connectFailBackoffUntil = 0;
     this.lastError = null;
     this.lastReqAt = 0;
     this.requestQueue = Promise.resolve();
@@ -631,19 +633,125 @@ class CTraderClient {
     );
   }
 
+  isRouteOrConnectionError(err) {
+    const msg = String(err?.message || err).toUpperCase();
+    return (
+      msg.includes('CANT_ROUTE_REQUEST') ||
+      msg.includes('CANNOT ROUTE') ||
+      msg.includes('SOCKET CLOSED') ||
+      msg.includes('NOT CONNECTED') ||
+      msg.includes('TIMED OUT') ||
+      msg.includes('ECONNRESET') ||
+      msg.includes('EPIPE')
+    );
+  }
+
+  loadSymbolsFromDisk() {
+    if (this.symbolsLoadedFromDisk) return;
+    this.symbolsLoadedFromDisk = true;
+    try {
+      const filePath = path.join(cacheRootDir, '_symbols.json');
+      if (!fs.existsSync(filePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (!Array.isArray(parsed) || parsed.length === 0) return;
+      if (this.symbolsByName.size === 0) {
+        for (const entry of parsed) {
+          if (!entry || !entry.symbolName) continue;
+          this.symbolsByName.set(String(entry.symbolName).toUpperCase(), entry);
+          if (entry.symbolId) {
+            this.symbolsById.set(Number(entry.symbolId), entry);
+          }
+        }
+      }
+    } catch {
+      // ignore malformed symbol cache
+    }
+  }
+
+  saveSymbolsToDisk() {
+    if (this.symbolsByName.size === 0) return;
+    try {
+      fs.mkdirSync(cacheRootDir, { recursive: true });
+      const filePath = path.join(cacheRootDir, '_symbols.json');
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify([...this.symbolsByName.values()]), 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch {
+      // ignore symbol cache write failures
+    }
+  }
+
+  findDiskCachedSymbolEntry(cleaned) {
+    if (!cleaned) return null;
+    this.loadSymbolsFromDisk();
+
+    const candidates = [cleaned, ...(SYMBOL_ALIASES[cleaned] || [])];
+    for (const cand of candidates) {
+      const hit = this.symbolsByName.get(cand);
+      if (hit) return hit;
+    }
+
+    try {
+      if (fs.existsSync(cacheRootDir)) {
+        const files = fs.readdirSync(cacheRootDir);
+        for (const cand of candidates) {
+          const prefix = `${sanitizeCacheName(cand)}_`;
+          if (files.some((f) => f.startsWith(prefix) && f.endsWith('.json'))) {
+            const cls = inferCtraderCategory(cand);
+            const digits = cand.includes('JPY')
+              ? 3
+              : cls.category === 'forex'
+                ? 5
+                : 2;
+            return {
+              symbolId: 0,
+              symbolName: cand,
+              description: `${cand} (Cached)`,
+              digits,
+              brokerAssetClass: null,
+              category: cls.category,
+              categoryLabel: cls.categoryLabel,
+              type: cls.type,
+              offlineOnly: true,
+            };
+          }
+        }
+      }
+    } catch {
+      // ignore cache scan failure
+    }
+    return null;
+  }
+
   async ensureConnected() {
     if (!this.hasCredentials()) {
       throw new Error('cTrader Open API credentials are not configured in .env');
     }
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.accountId) {
+    if (
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN &&
+      this.accountId &&
+      this.symbolsByName.size > 0
+    ) {
       return;
     }
+    if (Date.now() < this.connectFailBackoffUntil) {
+      throw new Error(this.lastError || 'cTrader error [CANT_ROUTE_REQUEST]: Cannot route request');
+    }
     if (!this.connectPromise) {
-      this.connectPromise = this.connectFlow().catch((err) => {
-        this.connectPromise = null;
-        this.lastError = err?.message || String(err);
-        throw err;
-      });
+      this.connectPromise = this.connectFlow()
+        .then(() => {
+          this.connectFailBackoffUntil = 0;
+        })
+        .catch((err) => {
+          this.closeSocket();
+          this.connectPromise = null;
+          this.lastError = err?.message || String(err);
+          if (this.isRouteOrConnectionError(err)) {
+            this.connectFailBackoffUntil = Date.now() + 15_000;
+          }
+          throw err;
+        });
     }
     return this.connectPromise;
   }
@@ -794,6 +902,7 @@ class CTraderClient {
       this.symbolsById.set(entry.symbolId, entry);
     }
     this.lastError = null;
+    this.saveSymbolsToDisk();
     void this.resubscribeActiveStreams();
   }
 
@@ -845,24 +954,56 @@ class CTraderClient {
 
   enqueueRequest(payloadType, payload) {
     const run = async () => {
-      await this.ensureConnected();
-      const waitMs = Math.max(0, 225 - (Date.now() - this.lastReqAt));
-      if (waitMs > 0) await sleep(waitMs);
-      this.lastReqAt = Date.now();
-      return this.sendRaw(this.ws, payloadType, payload, 20_000);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await this.ensureConnected();
+        const waitMs = Math.max(0, 225 - (Date.now() - this.lastReqAt));
+        if (waitMs > 0) await sleep(waitMs);
+        this.lastReqAt = Date.now();
+
+        const sendPayload =
+          payload && typeof payload === 'object' && 'ctidTraderAccountId' in payload
+            ? { ...payload, ctidTraderAccountId: this.accountId }
+            : payload;
+
+        try {
+          return await this.sendRaw(this.ws, payloadType, sendPayload, 20_000);
+        } catch (err) {
+          this.lastError = err?.message || String(err);
+          if (attempt === 0 && this.isRouteOrConnectionError(err)) {
+            this.closeSocket();
+            this.connectPromise = null;
+            this.connectFailBackoffUntil = 0;
+            await sleep(600);
+            continue;
+          }
+          throw err;
+        }
+      }
     };
     const next = this.requestQueue.then(run, run);
     this.requestQueue = next.catch(() => {});
     return next;
   }
 
-  async resolveSymbol(rawSymbol) {
-    await this.ensureConnected();
+  async resolveSymbol(rawSymbol, opts = {}) {
+    const allowOffline = Boolean(opts?.allowOffline);
+    let online = false;
+    try {
+      await this.ensureConnected();
+      online = true;
+    } catch (err) {
+      if (!allowOffline) throw err;
+    }
+
     const cleaned = String(rawSymbol || '')
       .trim()
       .toUpperCase()
       .replace(/^ICMARKETS:/, '')
       .replace(/^CTRADER:/, '');
+
+    if (!online) {
+      return this.findDiskCachedSymbolEntry(cleaned);
+    }
 
     let entry = this.symbolsByName.get(cleaned);
     if (!entry) {
@@ -882,7 +1023,7 @@ class CTraderClient {
     }
     if (!entry) return null;
 
-    if (entry.digits == null) {
+    if (entry.digits == null && online && entry.symbolId > 0) {
       try {
         const res = await this.enqueueRequest(PAYLOAD.SYMBOL_BY_ID_REQ, {
           ctidTraderAccountId: this.accountId,
@@ -1066,7 +1207,7 @@ class CTraderClient {
   }
 
   async getSymbolInfo(rawSymbol) {
-    const entry = await this.resolveSymbol(rawSymbol);
+    const entry = await this.resolveSymbol(rawSymbol, { allowOffline: true });
     if (!entry) return null;
     const digits = typeof entry.digits === 'number' ? entry.digits : 2;
     const cls =
@@ -1091,20 +1232,33 @@ class CTraderClient {
   }
 
   async getQuotes(symbols) {
-    await this.ensureConnected();
     const list = (Array.isArray(symbols) ? symbols : [])
       .map((s) => String(s || '').trim())
       .filter(Boolean);
+    let online = false;
+    try {
+      await this.ensureConnected();
+      online = true;
+    } catch {
+      online = false;
+    }
+
     const resolved = [];
     const waitIds = [];
 
     for (const raw of list) {
-      const entry = await this.resolveSymbol(raw);
+      const entry = await this.resolveSymbol(raw, { allowOffline: true });
       if (!entry) continue;
       resolved.push({ raw, entry });
-      await this.ensureSpotSubscribed(entry.symbolId, true);
-      if (!this.latestSpots.has(entry.symbolId)) {
-        waitIds.push(entry.symbolId);
+      if (online && entry.symbolId > 0) {
+        try {
+          await this.ensureSpotSubscribed(entry.symbolId, true);
+          if (!this.latestSpots.has(entry.symbolId)) {
+            waitIds.push(entry.symbolId);
+          }
+        } catch {
+          // ignore spot subscribe error; fall back to cached spot/bar below
+        }
       }
     }
 
@@ -1138,7 +1292,7 @@ class CTraderClient {
 
     const quotes = {};
     for (const { raw, entry } of resolved) {
-      const snap = this.latestSpots.get(entry.symbolId);
+      const snap = entry.symbolId > 0 ? this.latestSpots.get(entry.symbolId) : null;
       if (snap) {
         quotes[raw] = {
           lp: snap.lp,
@@ -1148,6 +1302,23 @@ class CTraderClient {
           chp: snap.chp,
           market: 'ctrader',
         };
+        continue;
+      }
+      // Fallback to latest cached bar close when offline / weekend maintenance
+      for (const tfTry of ['5', '15', '60', '1', '240', 'D']) {
+        const mem = this.getDiskCache(entry.symbolName, tfTry);
+        if (mem.bars.length > 0) {
+          const lastBar = mem.bars[mem.bars.length - 1];
+          quotes[raw] = {
+            lp: lastBar.close,
+            bid: lastBar.close,
+            ask: lastBar.close,
+            ch: null,
+            chp: null,
+            market: 'ctrader',
+          };
+          break;
+        }
       }
     }
     return quotes;
@@ -1438,8 +1609,15 @@ class CTraderClient {
     const mem = this.getDiskCache(symEntry.symbolName, tfKey);
     const safeEnd = Math.min(Date.now(), Math.floor(toMs));
     const isHistorical = safeEnd < Date.now() - cfg.stepMs * 2;
+    const cachedSlice = mem.bars.filter((b) => b.time >= fromMs && b.time <= safeEnd);
+
     if (isHistorical && this.isRangeCovered(mem.covered, fromMs, safeEnd)) {
-      return mem.bars.filter((b) => b.time >= fromMs && b.time <= safeEnd);
+      return cachedSlice;
+    }
+
+    if (symEntry.offlineOnly || Date.now() < this.connectFailBackoffUntil) {
+      if (cachedSlice.length > 0) return cachedSlice;
+      throw new Error(this.lastError || 'cTrader error [CANT_ROUTE_REQUEST]: Cannot route request');
     }
 
     const collected = new Map();
@@ -1447,21 +1625,35 @@ class CTraderClient {
     const endMs = safeEnd;
     let guard = 0;
 
-    while (curFrom < endMs && guard < 40) {
-      guard += 1;
-      const curTo = Math.min(endMs, curFrom + cfg.chunkMs);
-      const res = await this.enqueueRequest(PAYLOAD.GET_TRENDBARS_REQ, {
-        ctidTraderAccountId: this.accountId,
-        symbolId: symEntry.symbolId,
-        period: cfg.enumName,
-        fromTimestamp: curFrom,
-        toTimestamp: curTo,
-      });
-      const decoded = this.decodeTrendbars(res?.payload?.trendbar || [], symEntry.digits);
-      for (const b of decoded) {
-        collected.set(b.time, b);
+    try {
+      while (curFrom < endMs && guard < 40) {
+        guard += 1;
+        const curTo = Math.min(endMs, curFrom + cfg.chunkMs);
+        const res = await this.enqueueRequest(PAYLOAD.GET_TRENDBARS_REQ, {
+          ctidTraderAccountId: this.accountId,
+          symbolId: symEntry.symbolId,
+          period: cfg.enumName,
+          fromTimestamp: curFrom,
+          toTimestamp: curTo,
+        });
+        const decoded = this.decodeTrendbars(res?.payload?.trendbar || [], symEntry.digits);
+        for (const b of decoded) {
+          collected.set(b.time, b);
+        }
+        curFrom = curTo;
       }
-      curFrom = curTo;
+    } catch (err) {
+      const partial = [...collected.values()].sort((a, b) => a.time - b.time);
+      if (partial.length > 0) {
+        this.mergeIntoDiskCache(symEntry.symbolName, tfKey, partial);
+      }
+      const fallback = this.getDiskCache(symEntry.symbolName, tfKey).bars.filter(
+        (b) => b.time >= fromMs && b.time <= endMs
+      );
+      if (fallback.length > 0) {
+        return fallback;
+      }
+      throw err;
     }
 
     const result = [...collected.values()].sort((a, b) => a.time - b.time);
@@ -1481,34 +1673,64 @@ class CTraderClient {
       throw new Error(`Unsupported native cTrader period: ${tfKey}`);
     }
 
-    const collected = new Map();
+    const mem = this.getDiskCache(symEntry.symbolName, tfKey);
     const safeEnd = Math.min(Date.now(), Math.floor(toMs));
+    const isHistorical = safeEnd < Date.now() - cfg.stepMs * 2;
+    const cachedUpTo = mem.bars.filter((b) => b.time <= safeEnd);
+
+    if (isHistorical && cachedUpTo.length >= count) {
+      const tail = cachedUpTo.slice(-count);
+      if (this.isRangeCovered(mem.covered, tail[0].time, safeEnd)) {
+        return tail;
+      }
+    }
+
+    if (symEntry.offlineOnly || Date.now() < this.connectFailBackoffUntil) {
+      if (cachedUpTo.length > 0) return cachedUpTo.slice(-count);
+      throw new Error(this.lastError || 'cTrader error [CANT_ROUTE_REQUEST]: Cannot route request');
+    }
+
+    const collected = new Map();
     let curTo = safeEnd;
     let earliestFetchedFrom = safeEnd;
     let emptyStreak = 0;
     let guard = 0;
 
-    while (collected.size < count && emptyStreak < 5 && guard < 35 && curTo > 946_684_800_000) {
-      guard += 1;
-      const curFrom = Math.max(946_684_800_000, curTo - cfg.chunkMs);
-      const res = await this.enqueueRequest(PAYLOAD.GET_TRENDBARS_REQ, {
-        ctidTraderAccountId: this.accountId,
-        symbolId: symEntry.symbolId,
-        period: cfg.enumName,
-        fromTimestamp: curFrom,
-        toTimestamp: curTo,
-      });
-      const decoded = this.decodeTrendbars(res?.payload?.trendbar || [], symEntry.digits);
-      if (decoded.length === 0) {
-        emptyStreak += 1;
-      } else {
-        emptyStreak = 0;
-        earliestFetchedFrom = curFrom;
-        for (const b of decoded) {
-          collected.set(b.time, b);
+    try {
+      while (collected.size < count && emptyStreak < 5 && guard < 35 && curTo > 946_684_800_000) {
+        guard += 1;
+        const curFrom = Math.max(946_684_800_000, curTo - cfg.chunkMs);
+        const res = await this.enqueueRequest(PAYLOAD.GET_TRENDBARS_REQ, {
+          ctidTraderAccountId: this.accountId,
+          symbolId: symEntry.symbolId,
+          period: cfg.enumName,
+          fromTimestamp: curFrom,
+          toTimestamp: curTo,
+        });
+        const decoded = this.decodeTrendbars(res?.payload?.trendbar || [], symEntry.digits);
+        if (decoded.length === 0) {
+          emptyStreak += 1;
+        } else {
+          emptyStreak = 0;
+          earliestFetchedFrom = curFrom;
+          for (const b of decoded) {
+            collected.set(b.time, b);
+          }
         }
+        curTo = curFrom - 1;
       }
-      curTo = curFrom - 1;
+    } catch (err) {
+      const partial = [...collected.values()].sort((a, b) => a.time - b.time);
+      if (partial.length > 0) {
+        this.mergeIntoDiskCache(symEntry.symbolName, tfKey, partial);
+      }
+      const fallback = this.getDiskCache(symEntry.symbolName, tfKey).bars.filter(
+        (b) => b.time <= safeEnd
+      );
+      if (fallback.length > 0) {
+        return fallback.slice(-count);
+      }
+      throw err;
     }
 
     const sorted = [...collected.values()].sort((a, b) => a.time - b.time);
@@ -1523,7 +1745,7 @@ class CTraderClient {
   }
 
   async getCandles({ symbol, timeframe, fromMs, toMs, count }) {
-    const symEntry = await this.resolveSymbol(symbol);
+    const symEntry = await this.resolveSymbol(symbol, { allowOffline: true });
     if (!symEntry) {
       return { ok: false, reason: 'symbol_not_found', bars: [] };
     }
@@ -1574,7 +1796,7 @@ export function getCtraderStatus() {
 export async function hasCtraderSymbol(symbol) {
   if (!ctraderClient.hasCredentials()) return false;
   try {
-    const resolved = await ctraderClient.resolveSymbol(symbol);
+    const resolved = await ctraderClient.resolveSymbol(symbol, { allowOffline: true });
     return Boolean(resolved);
   } catch {
     return false;
