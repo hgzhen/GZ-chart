@@ -1,0 +1,216 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  LogIn,
+  LogOut,
+  RefreshCw,
+} from 'lucide-react';
+import type { AuthUser, SyncStatus } from '../chart/cloudSync';
+
+export interface AuthMenuProps {
+  user: AuthUser | null;
+  authLoading: boolean;
+  syncStatus: SyncStatus;
+  lastSyncedAt: number;
+  syncError: string | null;
+  remoteNewerAt: number | null;
+  onOpenAuthModal: () => void;
+  onSyncPushNow: () => void;
+  onSyncPullNow: () => void;
+  onLogout: () => void;
+}
+
+function formatRelativeTime(ts: number): string {
+  if (!ts || !Number.isFinite(ts)) return '尚未同步';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 15) return '刚刚已同步';
+  if (diffSec < 60) return `${diffSec} 秒前同步`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前同步`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} 小时前同步`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
+    d.getMinutes()
+  ).padStart(2, '0')}`;
+}
+
+function getStatusLabel(
+  syncStatus: SyncStatus,
+  lastSyncedAt: number,
+  syncError: string | null
+): string {
+  if (syncStatus === 'syncing') return '正在同步到云端...';
+  if (syncStatus === 'remote_newer') return '检测到另一台设备有更新';
+  if (syncStatus === 'conflict') return '存在同步版本冲突，请处理';
+  if (syncStatus === 'error') return syncError || '云端同步异常';
+  if (syncStatus === 'synced') return formatRelativeTime(lastSyncedAt);
+  return '已开启云端同步';
+}
+
+export function AuthMenu({
+  user,
+  authLoading,
+  syncStatus,
+  lastSyncedAt,
+  syncError,
+  remoteNewerAt,
+  onOpenAuthModal,
+  onSyncPushNow,
+  onSyncPullNow,
+  onLogout,
+}: AuthMenuProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && rootRef.current && !rootRef.current.contains(target)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  if (!user) {
+    return (
+      <div className="of-auth-menu" ref={rootRef}>
+        <button
+          type="button"
+          className="of-auth-login-btn"
+          data-testid="auth-login-btn"
+          onClick={onOpenAuthModal}
+          disabled={authLoading}
+          title="登录或注册账号，跨设备同步图表布局与自选列表"
+        >
+          <LogIn size={13} />
+          <span>{authLoading ? '检查中' : '登录'}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const initial = (user.username.trim().charAt(0) || 'U').toUpperCase();
+  const statusText = getStatusLabel(syncStatus, lastSyncedAt, syncError);
+
+  return (
+    <div className="of-auth-menu" ref={rootRef}>
+      <button
+        type="button"
+        className="of-auth-avatar-btn"
+        data-testid="auth-avatar-btn"
+        onClick={() => setOpen((o) => !o)}
+        title={`${user.username} · ${statusText}`}
+        aria-expanded={open}
+        aria-haspopup="menu"
+      >
+        <span
+          className="of-auth-avatar-circle"
+          style={{ backgroundColor: user.avatarColor || '#2962ff' }}
+        >
+          {initial}
+        </span>
+        <span
+          className={`of-auth-sync-dot is-${syncStatus}`}
+          data-testid="auth-sync-dot"
+        />
+      </button>
+
+      {open && (
+        <div
+          className="of-auth-dropdown"
+          role="menu"
+          data-testid="auth-dropdown"
+        >
+          <div className="of-auth-dd-header">
+            <span
+              className="of-auth-avatar-circle of-auth-avatar-circle--lg"
+              style={{ backgroundColor: user.avatarColor || '#2962ff' }}
+            >
+              {initial}
+            </span>
+            <div className="of-auth-dd-user">
+              <div className="of-auth-dd-name">{user.username}</div>
+              <div className={`of-auth-dd-status is-${syncStatus}`}>
+                {syncStatus === 'syncing' ? (
+                  <RefreshCw size={11} className="of-spin" />
+                ) : syncStatus === 'remote_newer' || syncStatus === 'conflict' || syncStatus === 'error' ? (
+                  <AlertTriangle size={11} />
+                ) : (
+                  <Cloud size={11} />
+                )}
+                <span>{statusText}</span>
+              </div>
+              {remoteNewerAt && syncStatus === 'remote_newer' && (
+                <div className="of-auth-dd-sub">
+                  云端更新时间：{new Date(remoteNewerAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="of-auth-dd-actions">
+            <button
+              type="button"
+              className="of-auth-dd-item"
+              data-testid="sync-push-now"
+              disabled={syncStatus === 'syncing'}
+              onClick={() => {
+                setOpen(false);
+                onSyncPushNow();
+              }}
+            >
+              <CloudUpload size={14} />
+              <span>立即保存到云端</span>
+            </button>
+
+            <button
+              type="button"
+              className="of-auth-dd-item"
+              data-testid="sync-pull-now"
+              disabled={syncStatus === 'syncing'}
+              onClick={() => {
+                setOpen(false);
+                onSyncPullNow();
+              }}
+            >
+              <CloudDownload size={14} />
+              <span>从云端拉取最新</span>
+            </button>
+          </div>
+
+          <div className="of-auth-dd-sep" />
+
+          <div className="of-auth-dd-actions">
+            <button
+              type="button"
+              className="of-auth-dd-item of-auth-dd-item--danger"
+              data-testid="auth-logout-btn"
+              onClick={() => {
+                setOpen(false);
+                onLogout();
+              }}
+            >
+              <LogOut size={14} />
+              <span>退出登录</span>
+            </button>
+          </div>
+          <div className="of-auth-dd-foot">退出后会保留当前设备上的本地布局与自选</div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,1653 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CloudDownload, Minimize2, X } from 'lucide-react';
+import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { VelaHost, type ActiveMarketInfo, type HostReplayState } from './chart/VelaHost';
+import { loadSavedStyle } from './chart/chartTemplates';
+import {
+  applyCloudStateToLocal,
+  collectLocalSyncState,
+  computeStateHash,
+  fetchAuthMe,
+  fetchSyncMeta,
+  fetchSyncState,
+  getLocalSyncMeta,
+  hasMeaningfulLocalCustomization,
+  loadSavedWorkspaceTabs,
+  logoutAccount,
+  pushSyncState,
+  saveWorkspaceTabs,
+  subscribeSyncedStorageChanges,
+  updateLocalSyncMeta,
+  type AuthUser,
+  type SyncedStatePayload,
+  type SyncStatus,
+} from './chart/cloudSync';
+import { preparePineSource } from './chart/pineCompat';
+import type { ActiveHistoricalStatus, HistoricalJumpManager } from './chart/historicalJump';
+import { getChartDisplayTimeZone, wallTimeToEpochMs } from './chart/timezoneUtils';
+import {
+  clearReplayBarCache,
+  estimateTimeframeMs,
+  getReplayHistoryAnchor,
+  onMarketRateLimit,
+  setReplayHistoryAnchor,
+} from './chart/tradingViewProvider';
+import type { ReplayExtenderHandle, ReplayNotice } from './chart/replayExtender';
+import { replayBroker, type ReplayBar as BrokerReplayBar } from './chart/replayBroker';
+import { getActiveChartBars, getLatestChartBar, onActiveBarsUpdated } from './chart/replayOverlay';
+import { usePriceAlertEngine } from './chart/alertStore';
+import { WorkspaceTabStrip, type WorkspaceTab } from './components/WorkspaceTabStrip';
+import { RightRail, type SidePanelId } from './components/RightRail';
+import { SidePanels, type OpenSymbolSearchOpts, type PineRunOutcome, type ScriptIndicatorSummary } from './components/SidePanels';
+import { DomWidget } from './components/DomWidget';
+import { SessionsClock } from './components/SessionsClock';
+import { HistoricalStatusBar } from './components/HistoricalStatusBar';
+import { AskAiModal } from './components/AskAiModal';
+import { GoToTimeModal } from './components/GoToTimeModal';
+import { ExportCsvModal } from './components/ExportCsvModal';
+import { AlertToastStack, type AlertCreateDraft } from './components/AlertsPanel';
+import { SymbolSearchModal } from './components/SymbolSearchModal';
+import { ReplayBar } from './components/ReplayBar';
+import { ReplayPanel } from './components/ReplayPanel';
+import { AuthMenu } from './components/AuthMenu';
+import { AuthModal } from './components/AuthModal';
+import { SyncConflictModal } from './components/SyncConflictModal';
+import type { MarketCategoryFilter, MarketSourceFilter } from './chart/watchlistStore';
+
+const INITIAL_TABS: WorkspaceTab[] = [
+  { id: 'main', name: 'Main', symbol: 'BINANCE:BTCUSDT.P', timeframe: '5' },
+];
+
+export function App() {
+  const initialSavedTabs = useMemo(() => loadSavedWorkspaceTabs(INITIAL_TABS), []);
+  const wsRef = useRef<VelaWorkspace | null>(null);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => loadSavedStyle()?.mode ?? 'dark');
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(initialSavedTabs.tabs);
+  const [activeTabId, setActiveTabId] = useState(initialSavedTabs.activeTabId);
+  const [stripCollapsed, setStripCollapsed] = useState(false);
+  const [activePanel, setActivePanel] = useState<SidePanelId>(null);
+  const [showDom, setShowDom] = useState(false);
+  const [askOpen, setAskOpen] = useState(false);
+  const [symbolSearch, setSymbolSearch] = useState<{
+    open: boolean;
+    query: string;
+    source: MarketSourceFilter;
+    category: MarketCategoryFilter;
+    watchlistOnlyHint: boolean;
+    targetGroupId: string | null;
+    targetGroupName?: string;
+    pickOverride: ((symbol: string) => void) | null;
+  }>({
+    open: false,
+    query: '',
+    source: 'all',
+    category: 'all',
+    watchlistOnlyHint: false,
+    targetGroupId: null,
+    targetGroupName: undefined,
+    pickOverride: null,
+  });
+  const symbolSearchOpenRef = useRef(false);
+  symbolSearchOpenRef.current = symbolSearch.open;
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [pickingReplayCut, setPickingReplayCut] = useState(false);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [replayPanelExpanded, setReplayPanelExpanded] = useState(true);
+  const [replaySpeedMs, setReplaySpeedMs] = useState(1000);
+  const replayExtenderRef = useRef<ReplayExtenderHandle | null>(null);
+  const historicalJumpRef = useRef<HistoricalJumpManager | null>(null);
+  const [historicalStatus, setHistoricalStatus] = useState<ActiveHistoricalStatus | null>(null);
+  const [goToOpen, setGoToOpen] = useState(false);
+  const [exportCsvOpen, setExportCsvOpen] = useState(false);
+  const [replayNotice, setReplayNotice] = useState<ReplayNotice | null>(null);
+  const [replayState, setReplayState] = useState<HostReplayState>({
+    active: false,
+    playing: false,
+    cursorTime: null,
+    remaining: 0,
+    intervalMs: 1000,
+  });
+  const [currentReplayBar, setCurrentReplayBar] = useState<BrokerReplayBar | null>(() => getLatestChartBar());
+  const [scriptIndicators, setScriptIndicators] = useState<ScriptIndicatorSummary[]>([]);
+  const [marketInfo, setMarketInfo] = useState<ActiveMarketInfo>({
+    symbol: 'BINANCE:BTCUSDT.P',
+    timeframe: '5',
+    priceStyle: 'candles',
+  });
+  const marketSymbolRef = useRef(marketInfo.symbol);
+  marketSymbolRef.current = marketInfo.symbol;
+  const marketLastPriceRef = useRef(marketInfo.lastPrice);
+  marketLastPriceRef.current = marketInfo.lastPrice;
+  const crosshairPriceRef = useRef<number | null>(null);
+  const alertDraftSeqRef = useRef(0);
+  const [alertDraft, setAlertDraft] = useState<AlertCreateDraft | null>(null);
+
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState(0);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [remoteNewerInfo, setRemoteNewerInfo] = useState<{ revision: number; updatedAt: number } | null>(null);
+  const [syncHydrationSeq, setSyncHydrationSeq] = useState(0);
+  const [syncConflict, setSyncConflict] = useState<{
+    localState: SyncedStatePayload;
+    cloudState: SyncedStatePayload;
+    cloudRevision: number;
+    cloudUpdatedAt: number;
+    cloudHash: string | null;
+  } | null>(null);
+  const [syncConflictBusy, setSyncConflictBusy] = useState(false);
+
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
+  const tabsRef = useRef<WorkspaceTab[]>(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const themeRef = useRef<'dark' | 'light'>(theme);
+  themeRef.current = theme;
+  const syncPendingTimerRef = useRef<number | null>(null);
+  const syncMaxWaitTimerRef = useRef<number | null>(null);
+  const syncDirtyRef = useRef(false);
+  const syncApplyingRef = useRef(false);
+  const syncInflightRef = useRef(false);
+  const lastMetaCheckRef = useRef(0);
+  const syncReadyForAutoRef = useRef(false);
+
+  usePriceAlertEngine();
+
+  const openCreateAlertAt = useCallback((symbol: string, price?: number) => {
+    setIsFullscreen((fs) => {
+      if (fs) wsRef.current?.setFullscreen(false);
+      return false;
+    });
+    const seq = ++alertDraftSeqRef.current;
+    setAlertDraft({ seq, symbol, price });
+    setActivePanel('alerts');
+  }, []);
+
+  useEffect(() => {
+    const onCreateEvt = (e: Event) => {
+      const detail = (e as CustomEvent<{ symbol?: string; price?: number }>).detail;
+      if (!detail) return;
+      openCreateAlertAt(detail.symbol || marketSymbolRef.current, detail.price);
+    };
+    window.addEventListener('dm:create-alert-at-price', onCreateEvt);
+    return () => window.removeEventListener('dm:create-alert-at-price', onCreateEvt);
+  }, [openCreateAlertAt]);
+
+  useEffect(() => {
+    if (activePanel !== 'alerts') {
+      setAlertDraft(null);
+    }
+  }, [activePanel]);
+
+  useEffect(() => {
+    const onAltA = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'a') return;
+      const target = e.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+      e.preventDefault();
+      openCreateAlertAt(
+        marketSymbolRef.current,
+        crosshairPriceRef.current ?? marketLastPriceRef.current
+      );
+    };
+    window.addEventListener('keydown', onAltA);
+    return () => window.removeEventListener('keydown', onAltA);
+  }, [openCreateAlertAt]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-of-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const priceStr =
+      marketInfo.lastPrice !== undefined
+        ? marketInfo.lastPrice.toLocaleString('en-US', { maximumFractionDigits: 2 })
+        : '';
+    document.title = `${marketInfo.symbol}${priceStr ? ` ${priceStr}` : ''} · DM Orderflow`;
+  }, [marketInfo]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setAskOpen((o) => !o);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'g') {
+        const target = e.target;
+        if (target instanceof HTMLElement) {
+          const tag = target.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+            return;
+          }
+        }
+        e.preventDefault();
+        setGoToOpen((o) => !o);
+      }
+    };
+    const onOpenGoToEvt = () => setGoToOpen(true);
+    const onOpenExportCsvEvt = () => setExportCsvOpen(true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('dm:open-goto-time', onOpenGoToEvt);
+    window.addEventListener('dm:open-export-csv', onOpenExportCsvEvt);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('dm:open-goto-time', onOpenGoToEvt);
+      window.removeEventListener('dm:open-export-csv', onOpenExportCsvEvt);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onToggleFullscreenKey = (e: KeyboardEvent) => {
+      if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.code !== 'KeyF' && e.key.toLowerCase() !== 'f') return;
+      if (askOpen || goToOpen || exportCsvOpen || symbolSearchOpenRef.current) return;
+      const target = e.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+      const ws = wsRef.current as unknown as {
+        toggleFullscreen?: () => void;
+        setFullscreen: (on: boolean) => void;
+        fullscreen: boolean;
+      } | null;
+      if (!ws) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      if (typeof ws.toggleFullscreen === 'function') {
+        ws.toggleFullscreen();
+      } else {
+        ws.setFullscreen(!ws.fullscreen);
+      }
+    };
+    window.addEventListener('keydown', onToggleFullscreenKey, true);
+    return () => window.removeEventListener('keydown', onToggleFullscreenKey, true);
+  }, [askOpen, goToOpen, exportCsvOpen, authModalOpen, Boolean(syncConflict)]);
+
+  const tabsInitMountedRef = useRef(false);
+  useEffect(() => {
+    saveWorkspaceTabs(tabs, activeTabId);
+    if (!tabsInitMountedRef.current) {
+      tabsInitMountedRef.current = true;
+      return;
+    }
+    if (authUserRef.current && syncReadyForAutoRef.current && !syncApplyingRef.current) {
+      scheduleAutoSyncRef.current?.();
+    }
+  }, [tabs, activeTabId, theme]);
+
+  const flushVelaPersist = useCallback(() => {
+    const wsAny = wsRef.current as unknown as { persistNow?: () => void } | null;
+    try {
+      wsAny?.persistNow?.();
+    } catch {
+      // ignore if workspace unavailable
+    }
+  }, []);
+
+  const pushLocalToCloud = useCallback(
+    async (opts?: { force?: boolean; keepalive?: boolean; overrideUser?: AuthUser | null }) => {
+      const user = opts?.overrideUser ?? authUserRef.current;
+      if (!user || syncApplyingRef.current) return false;
+      if (syncInflightRef.current && !opts?.force) {
+        syncDirtyRef.current = true;
+        return false;
+      }
+
+      if (syncPendingTimerRef.current !== null) {
+        window.clearTimeout(syncPendingTimerRef.current);
+        syncPendingTimerRef.current = null;
+      }
+      if (syncMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(syncMaxWaitTimerRef.current);
+        syncMaxWaitTimerRef.current = null;
+      }
+      syncDirtyRef.current = false;
+      flushVelaPersist();
+
+      const localState = collectLocalSyncState(
+        tabsRef.current,
+        activeTabIdRef.current,
+        themeRef.current
+      );
+      const localHash = computeStateHash(localState);
+      const meta = getLocalSyncMeta();
+
+      if (
+        !opts?.force &&
+        meta.lastSyncedUid === user.id &&
+        meta.lastSyncedHash === localHash &&
+        meta.lastSyncedRevision > 0
+      ) {
+        setSyncStatus((cur) => (cur === 'remote_newer' || cur === 'conflict' ? cur : 'synced'));
+        return true;
+      }
+
+      syncInflightRef.current = true;
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const res = await pushSyncState({
+          baseRevision: meta.lastSyncedUid === user.id ? meta.lastSyncedRevision : 0,
+          force: Boolean(opts?.force),
+          deviceId: meta.deviceId,
+          clientHash: localHash,
+          state: localState,
+          keepalive: opts?.keepalive,
+        });
+
+        if (!res.ok) {
+          syncReadyForAutoRef.current = false;
+          setSyncStatus('conflict');
+          setRemoteNewerInfo({
+            revision: res.serverRevision,
+            updatedAt: res.serverUpdatedAt,
+          });
+          try {
+            const cloud = await fetchSyncState();
+            if (cloud.exists && cloud.state) {
+              setSyncConflict({
+                localState,
+                cloudState: cloud.state,
+                cloudRevision: cloud.revision,
+                cloudUpdatedAt: cloud.updatedAt,
+                cloudHash: cloud.clientHash,
+              });
+            }
+          } catch {
+            // keep conflict banner visible even if snapshot fetch fails
+          }
+          return false;
+        }
+
+        updateLocalSyncMeta({
+          lastSyncedUid: user.id,
+          lastSyncedRevision: res.revision,
+          lastSyncedHash: localHash,
+          lastSyncedAt: res.updatedAt,
+        });
+        syncReadyForAutoRef.current = true;
+        setLastSyncedAt(res.updatedAt);
+        setRemoteNewerInfo(null);
+        setSyncStatus('synced');
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '云端同步失败';
+        setSyncError(msg);
+        setSyncStatus('error');
+        return false;
+      } finally {
+        syncInflightRef.current = false;
+        if (syncDirtyRef.current && authUserRef.current && syncReadyForAutoRef.current) {
+          if (syncPendingTimerRef.current === null) {
+            syncPendingTimerRef.current = window.setTimeout(() => {
+              syncPendingTimerRef.current = null;
+              void pushLocalToCloud();
+            }, 1500);
+          }
+        }
+      }
+    },
+    [flushVelaPersist]
+  );
+  const pushLocalToCloudRef = useRef(pushLocalToCloud);
+  pushLocalToCloudRef.current = pushLocalToCloud;
+
+  const applyCloudSnapshot = useCallback(
+    (user: AuthUser, cloudState: SyncedStatePayload, revision: number, updatedAt: number, cloudHash: string | null) => {
+      syncApplyingRef.current = true;
+      if (syncPendingTimerRef.current !== null) {
+        window.clearTimeout(syncPendingTimerRef.current);
+        syncPendingTimerRef.current = null;
+      }
+      if (syncMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(syncMaxWaitTimerRef.current);
+        syncMaxWaitTimerRef.current = null;
+      }
+      syncDirtyRef.current = false;
+
+      try {
+        const applied = applyCloudStateToLocal(cloudState, INITIAL_TABS);
+        const appliedState = collectLocalSyncState(
+          applied.tabs,
+          applied.activeTabId,
+          applied.theme
+        );
+        const finalHash = cloudHash || computeStateHash(appliedState);
+        updateLocalSyncMeta({
+          lastSyncedUid: user.id,
+          lastSyncedRevision: revision,
+          lastSyncedHash: finalHash,
+          lastSyncedAt: updatedAt,
+        });
+        setTabs(applied.tabs);
+        setActiveTabId(applied.activeTabId);
+        setTheme(applied.theme);
+        setLastSyncedAt(updatedAt);
+        setRemoteNewerInfo(null);
+        setSyncConflict(null);
+        setSyncError(null);
+        setSyncStatus('synced');
+        syncReadyForAutoRef.current = true;
+        setSyncHydrationSeq((s) => s + 1);
+      } finally {
+        window.setTimeout(() => {
+          syncApplyingRef.current = false;
+        }, 300);
+      }
+    },
+    []
+  );
+
+  const pullFromCloudNow = useCallback(
+    async (opts?: { forceApply?: boolean }) => {
+      const user = authUserRef.current;
+      if (!user) return;
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const cloud = await fetchSyncState();
+        if (!cloud.exists || !cloud.state) {
+          await pushLocalToCloud({ force: true, overrideUser: user });
+          return;
+        }
+        if (opts?.forceApply) {
+          applyCloudSnapshot(
+            user,
+            cloud.state,
+            cloud.revision,
+            cloud.updatedAt,
+            cloud.clientHash
+          );
+          return;
+        }
+
+        flushVelaPersist();
+        const localState = collectLocalSyncState(
+          tabsRef.current,
+          activeTabIdRef.current,
+          themeRef.current
+        );
+        const localHash = computeStateHash(localState);
+        const meta = getLocalSyncMeta();
+        if (
+          cloud.clientHash === localHash ||
+          !hasMeaningfulLocalCustomization(localState) ||
+          (meta.lastSyncedUid === user.id && meta.lastSyncedHash === localHash)
+        ) {
+          applyCloudSnapshot(
+            user,
+            cloud.state,
+            cloud.revision,
+            cloud.updatedAt,
+            cloud.clientHash
+          );
+        } else {
+          syncReadyForAutoRef.current = false;
+          setSyncStatus('conflict');
+          setSyncConflict({
+            localState,
+            cloudState: cloud.state,
+            cloudRevision: cloud.revision,
+            cloudUpdatedAt: cloud.updatedAt,
+            cloudHash: cloud.clientHash,
+          });
+        }
+      } catch (err) {
+        setSyncError(err instanceof Error ? err.message : '拉取云端数据失败');
+        setSyncStatus('error');
+      }
+    },
+    [applyCloudSnapshot, flushVelaPersist, pushLocalToCloud]
+  );
+
+  const runInitialCloudSync = useCallback(
+    async (user: AuthUser) => {
+      syncReadyForAutoRef.current = false;
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        flushVelaPersist();
+        const cloud = await fetchSyncState();
+        if (!authUserRef.current || authUserRef.current.id !== user.id) return;
+
+        const localState = collectLocalSyncState(
+          tabsRef.current,
+          activeTabIdRef.current,
+          themeRef.current
+        );
+        const localHash = computeStateHash(localState);
+        const meta = getLocalSyncMeta();
+
+        if (!cloud.exists || !cloud.state) {
+          await pushLocalToCloud({ force: true, overrideUser: user });
+          return;
+        }
+
+        if (cloud.clientHash && cloud.clientHash === localHash) {
+          updateLocalSyncMeta({
+            lastSyncedUid: user.id,
+            lastSyncedRevision: cloud.revision,
+            lastSyncedHash: cloud.clientHash,
+            lastSyncedAt: cloud.updatedAt,
+          });
+          setLastSyncedAt(cloud.updatedAt);
+          setSyncStatus('synced');
+          syncReadyForAutoRef.current = true;
+          return;
+        }
+
+        if (
+          meta.lastSyncedUid === user.id &&
+          meta.lastSyncedRevision === cloud.revision
+        ) {
+          await pushLocalToCloud({ force: false, overrideUser: user });
+          return;
+        }
+
+        if (cloud.deviceId && cloud.deviceId === meta.deviceId) {
+          // Unload keepalive from this same device updated server revision before local meta persisted
+          await pushLocalToCloud({ force: true, overrideUser: user });
+          return;
+        }
+
+        if (!hasMeaningfulLocalCustomization(localState)) {
+          applyCloudSnapshot(
+            user,
+            cloud.state,
+            cloud.revision,
+            cloud.updatedAt,
+            cloud.clientHash
+          );
+          return;
+        }
+
+        setSyncStatus('conflict');
+        setSyncConflict({
+          localState,
+          cloudState: cloud.state,
+          cloudRevision: cloud.revision,
+          cloudUpdatedAt: cloud.updatedAt,
+          cloudHash: cloud.clientHash,
+        });
+      } catch (err) {
+        setSyncError(err instanceof Error ? err.message : '连接云端同步失败');
+        setSyncStatus('error');
+      }
+    },
+    [applyCloudSnapshot, flushVelaPersist, pushLocalToCloud]
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchAuthMe()
+      .then((user) => {
+        if (!active) return;
+        setAuthUser(user);
+        authUserRef.current = user;
+        setAuthLoading(false);
+        if (user) {
+          void runInitialCloudSync(user);
+        }
+      })
+      .catch(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [runInitialCloudSync]);
+
+  const scheduleAutoSync = useCallback(() => {
+    if (!authUserRef.current || !syncReadyForAutoRef.current || syncApplyingRef.current) {
+      return;
+    }
+    syncDirtyRef.current = true;
+    if (syncPendingTimerRef.current !== null) {
+      window.clearTimeout(syncPendingTimerRef.current);
+    }
+    syncPendingTimerRef.current = window.setTimeout(() => {
+      syncPendingTimerRef.current = null;
+      if (syncMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(syncMaxWaitTimerRef.current);
+        syncMaxWaitTimerRef.current = null;
+      }
+      void pushLocalToCloud();
+    }, 2000);
+
+    if (syncMaxWaitTimerRef.current === null) {
+      syncMaxWaitTimerRef.current = window.setTimeout(() => {
+        syncMaxWaitTimerRef.current = null;
+        if (syncPendingTimerRef.current !== null) {
+          window.clearTimeout(syncPendingTimerRef.current);
+          syncPendingTimerRef.current = null;
+        }
+        void pushLocalToCloud();
+      }, 5000);
+    }
+  }, [pushLocalToCloud]);
+  const scheduleAutoSyncRef = useRef(scheduleAutoSync);
+  scheduleAutoSyncRef.current = scheduleAutoSync;
+
+  useEffect(() => {
+    const unsubStorage = subscribeSyncedStorageChanges(() => {
+      scheduleAutoSync();
+    });
+
+    const checkRemoteUpdates = async () => {
+      const user = authUserRef.current;
+      if (!user || !syncReadyForAutoRef.current) return;
+      const now = Date.now();
+      if (now - lastMetaCheckRef.current < 15_000) return;
+      lastMetaCheckRef.current = now;
+      try {
+        const remote = await fetchSyncMeta();
+        if (!remote.exists) return;
+        const meta = getLocalSyncMeta();
+        if (
+          meta.lastSyncedUid === user.id &&
+          remote.revision > meta.lastSyncedRevision &&
+          remote.deviceId &&
+          remote.deviceId !== meta.deviceId
+        ) {
+          setRemoteNewerInfo({ revision: remote.revision, updatedAt: remote.updatedAt });
+          setSyncStatus('remote_newer');
+        }
+      } catch {
+        // ignore transient network failure during focus check
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (authUserRef.current && syncReadyForAutoRef.current) {
+          void pushLocalToCloud({ keepalive: true });
+        }
+      } else if (document.visibilityState === 'visible') {
+        void checkRemoteUpdates();
+      }
+    };
+
+    const onFocus = () => {
+      void checkRemoteUpdates();
+    };
+
+    const onBeforeUnload = () => {
+      if (authUserRef.current && syncReadyForAutoRef.current) {
+        void pushLocalToCloud({ keepalive: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      unsubStorage();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (syncPendingTimerRef.current !== null) {
+        window.clearTimeout(syncPendingTimerRef.current);
+        syncPendingTimerRef.current = null;
+      }
+      if (syncMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(syncMaxWaitTimerRef.current);
+        syncMaxWaitTimerRef.current = null;
+      }
+    };
+  }, [pushLocalToCloud, scheduleAutoSync]);
+
+  const handleAuthSuccess = useCallback(
+    (user: AuthUser) => {
+      setAuthModalOpen(false);
+      setAuthUser(user);
+      authUserRef.current = user;
+      void runInitialCloudSync(user);
+    },
+    [runInitialCloudSync]
+  );
+
+  const handleLogout = useCallback(async () => {
+    if (syncPendingTimerRef.current !== null) {
+      window.clearTimeout(syncPendingTimerRef.current);
+      syncPendingTimerRef.current = null;
+    }
+    if (syncMaxWaitTimerRef.current !== null) {
+      window.clearTimeout(syncMaxWaitTimerRef.current);
+      syncMaxWaitTimerRef.current = null;
+    }
+    syncDirtyRef.current = false;
+    syncReadyForAutoRef.current = false;
+    try {
+      await logoutAccount();
+    } catch {
+      // clear client session state even if network fails
+    }
+    setAuthUser(null);
+    authUserRef.current = null;
+    setSyncStatus('idle');
+    setRemoteNewerInfo(null);
+    setSyncConflict(null);
+    setSyncError(null);
+    setLastSyncedAt(0);
+  }, []);
+
+  const refreshScriptIndicators = useCallback(() => {
+    const chart = wsRef.current?.active?.chart;
+    if (!chart) {
+      setScriptIndicators([]);
+      return;
+    }
+    const summaryById = new Map(chart.inspect().indicators.map((x) => [x.id, x.title]));
+    const list = chart
+      .indicators()
+      .filter((h) => typeof h.source === 'string')
+      .map((h) => ({
+        id: h.id,
+        title: summaryById.get(h.id) || h.title || 'Script',
+        source: h.source!,
+      }));
+    setScriptIndicators(list);
+  }, []);
+
+  const handleMarketChange = useCallback(
+    (info: ActiveMarketInfo) => {
+      setMarketInfo(info);
+      setTabs((prev) => {
+        const cur = prev.find((t) => t.id === activeTabId);
+        if (!cur || (cur.symbol === info.symbol && cur.timeframe === info.timeframe)) {
+          return prev;
+        }
+        return prev.map((t) =>
+          t.id === activeTabId ? { ...t, symbol: info.symbol, timeframe: info.timeframe } : t
+        );
+      });
+      refreshScriptIndicators();
+    },
+    [activeTabId, refreshScriptIndicators]
+  );
+
+  const toggleFootprint = () => {
+    const chart = wsRef.current?.active?.chart;
+    if (!chart) return;
+    const next = marketInfo.priceStyle === 'footprint' ? 'candles' : 'footprint';
+    chart.renderer.set('priceStyle', next);
+    setMarketInfo((m) => ({ ...m, priceStyle: next }));
+  };
+
+  const openSymbolSearchModal = useCallback((opts?: OpenSymbolSearchOpts & { pickOverride?: (sym: string) => void }) => {
+    symbolSearchOpenRef.current = true;
+    setSymbolSearch({
+      open: true,
+      query: opts?.query ?? '',
+      source: opts?.source ?? 'all',
+      category: opts?.category ?? 'all',
+      watchlistOnlyHint: Boolean(opts?.fromWatchlist),
+      targetGroupId: opts?.targetGroupId ?? null,
+      targetGroupName: opts?.targetGroupName,
+      pickOverride: opts?.pickOverride ?? null,
+    });
+  }, []);
+
+  const handleVelaOpenSymbolSearch = useCallback(
+    (initialQuery: string, onPickOverride?: (symbol: string) => void) => {
+      openSymbolSearchModal({
+        query: initialQuery,
+        source: 'all',
+        category: 'all',
+        fromWatchlist: false,
+        targetGroupId: null,
+        targetGroupName: undefined,
+        pickOverride: onPickOverride,
+      });
+    },
+    [openSymbolSearchModal]
+  );
+
+  const handleVelaTypeSymbolSearch = useCallback((text: string) => {
+    symbolSearchOpenRef.current = true;
+    setSymbolSearch((prev) =>
+      prev.open
+        ? { ...prev, query: prev.query + text }
+        : {
+            open: true,
+            query: text,
+            source: 'all',
+            category: 'all',
+            watchlistOnlyHint: false,
+            targetGroupId: null,
+            targetGroupName: undefined,
+            pickOverride: null,
+          }
+    );
+  }, []);
+
+  const handleCloseSymbolSearch = useCallback(() => {
+    symbolSearchOpenRef.current = false;
+    setSymbolSearch((prev) => ({
+      ...prev,
+      open: false,
+      pickOverride: null,
+    }));
+  }, []);
+
+  const isSymbolSearchOpen = useCallback(() => symbolSearchOpenRef.current, []);
+
+  const handleSelectSymbol = (symbol: string) => {
+    const cell = wsRef.current?.active;
+    if (!cell) return;
+    cell.chart.setMarket({ symbol, timeframe: cell.timeframe || '5' });
+  };
+
+  const handleApplyPreset = (preset: 'footprint' | 'vp' | 'candles' | 'layout4' | 'replay') => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    if (preset === 'footprint') {
+      ws.active?.chart.renderer.set('priceStyle', 'footprint');
+    } else if (preset === 'vp') {
+      ws.active?.chart.renderer.set('priceStyle', 'volume-profile');
+    } else if (preset === 'candles') {
+      ws.active?.chart.renderer.set('priceStyle', 'candles');
+    } else if (preset === 'layout4') {
+      ws.setLayout('4');
+    } else if (preset === 'replay') {
+      openReplayMode();
+    }
+  };
+
+  const startReplayAtTimestamp = useCallback(async (time: number) => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    setPickingReplayCut(false);
+    setReplayNotice(null);
+    replayExtenderRef.current?.reset();
+    historicalJumpRef.current?.clearAllState();
+
+    const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+    setReplayHistoryAnchor(time);
+
+    const needsWindowedReload = cells.some((cell) => {
+      const stepMs = estimateTimeframeMs(cell.timeframe || '5');
+      const bounds = cell.chart.replay.bounds;
+      const farBack = Date.now() - time > 500 * stepMs;
+      const outOfLoaded = !bounds || time < bounds.first || time > bounds.last;
+      return farBack || outOfLoaded;
+    });
+
+    if (needsWindowedReload) {
+      setReplayLoading(true);
+      try {
+        clearReplayBarCache();
+        const wasReplayActive = ws.replay.state.active;
+        const reloadTargets = wasReplayActive
+          ? cells
+          : cells.filter((cell) => {
+              const bounds = cell.chart.replay.bounds;
+              return !bounds || time < bounds.first || time > bounds.last;
+            });
+        // Kick off forced reloads before ws.replay.stop() so Vela ends replay with resume:false
+        // and does not start an uncancellable healGap backfill from old anchor bars to Date.now().
+        const reloads = reloadTargets.map((cell) =>
+          cell.chart
+            .setMarket({ bars: 1500, force: true })
+            .then(() => cell.chart.ready())
+            .catch(() => {})
+        );
+        if (wasReplayActive) {
+          ws.replay.stop();
+        }
+        await Promise.all(reloads);
+      } finally {
+        setReplayLoading(false);
+      }
+    }
+
+    await ws.replay.start({ from: time });
+    const latest = getLatestChartBar();
+    if (latest) {
+      setCurrentReplayBar(latest);
+      replayBroker.updateMark(marketSymbolRef.current, latest.close, latest.time);
+    }
+  }, []);
+
+  const handleReplayCutPicked = useCallback(
+    (time: number) => startReplayAtTimestamp(time),
+    [startReplayAtTimestamp]
+  );
+
+  const handleJumpToDate = useCallback(
+    (dateTimeStr: string) => {
+      const m = dateTimeStr
+        .trim()
+        .match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{1,2}):(\d{2}))?$/);
+      if (!m) return;
+      const year = Number(m[1]);
+      const month = Number(m[2]);
+      const day = Number(m[3]);
+      const hour = m[4] !== undefined ? Number(m[4]) : 0;
+      const minute = m[5] !== undefined ? Number(m[5]) : 0;
+      const zone = getChartDisplayTimeZone(wsRef.current);
+      const targetMs = wallTimeToEpochMs(year, month, day, hour, minute, zone);
+      if (!Number.isFinite(targetMs) || targetMs >= Date.now()) return;
+      void startReplayAtTimestamp(targetMs);
+    },
+    [startReplayAtTimestamp]
+  );
+
+  const handleQuickStartReplay = useCallback(async (barsBack: number | 'half') => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const bars = getActiveChartBars();
+    if (bars.length < 4) return;
+    const targetIdx =
+      barsBack === 'half'
+        ? Math.max(1, Math.floor(bars.length / 2))
+        : Math.max(1, bars.length - 1 - barsBack);
+    setPickingReplayCut(false);
+    historicalJumpRef.current?.clearAllState();
+    setReplayHistoryAnchor(bars[targetIdx].time);
+    await ws.replay.start({ from: bars[targetIdx].time });
+    const latest = getLatestChartBar();
+    if (latest) {
+      setCurrentReplayBar(latest);
+      replayBroker.updateMark(marketSymbolRef.current, latest.close, latest.time);
+    }
+  }, []);
+
+  const handleToggleReplayPlay = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    if (ws.replay.state.playing) {
+      ws.replay.pause();
+    } else if (ws.replay.state.active && ws.replay.state.remaining === 0) {
+      void replayExtenderRef.current?.requestExtendAndContinue({ play: true });
+    } else {
+      ws.replay.play(replaySpeedMs);
+    }
+  }, [replaySpeedMs]);
+
+  const handleStepReplay = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    if (ws.replay.state.active && ws.replay.state.remaining === 0) {
+      void replayExtenderRef.current?.requestExtendAndContinue({ step: true });
+      return;
+    }
+    ws.replay.step();
+  }, []);
+
+  const handleChangeReplaySpeed = useCallback((ms: number) => {
+    setReplaySpeedMs(ms);
+    const ws = wsRef.current;
+    if (ws?.replay?.state?.playing) {
+      ws.replay.play(ms);
+    }
+  }, []);
+
+  const handleReplayBarRevealed = useCallback((sym: string, bar: BrokerReplayBar) => {
+    setCurrentReplayBar(bar);
+    replayBroker.onReplayBar(sym, bar);
+  }, []);
+
+  const openReplayMode = useCallback(() => {
+    setReplayOpen(true);
+    setReplayPanelExpanded(true);
+    const active = wsRef.current?.replay?.state?.active ?? false;
+    if (!active) setPickingReplayCut(true);
+  }, []);
+
+  const exitReplayMode = useCallback(async () => {
+    setPickingReplayCut(false);
+    setReplayNotice(null);
+    replayExtenderRef.current?.reset();
+    const ws = wsRef.current;
+    const hadAnchor = getReplayHistoryAnchor() !== null;
+    if (hadAnchor && ws) {
+      setReplayHistoryAnchor(null);
+      clearReplayBarCache();
+      const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+      // Run forced market reloads synchronously before ws.replay.stop() so Vela executes
+      // endReplay("market", { restore: false, resume: false }) without triggering healGap().
+      const reloads = cells.map((cell) =>
+        cell.chart
+          .setMarket({ bars: 1500, force: true })
+          .then(() => cell.chart.ready())
+          .catch(() => {})
+      );
+      try {
+        ws.replay?.stop();
+      } catch {
+        // ignore if workspace unavailable
+      }
+      setReplayOpen(false);
+      await Promise.all(reloads);
+      return;
+    }
+    try {
+      ws?.replay?.stop();
+    } catch {
+      // ignore if workspace unavailable
+    }
+    setReplayOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (replayState.active && replayState.cursorTime && getReplayHistoryAnchor() !== null) {
+      setReplayHistoryAnchor(replayState.cursorTime);
+    }
+  }, [replayState.active, replayState.cursorTime]);
+
+  const toggleReplayMode = useCallback(() => {
+    if (replayOpen) exitReplayMode();
+    else openReplayMode();
+  }, [replayOpen, openReplayMode, exitReplayMode]);
+
+  useEffect(() => {
+    const onToggleEvt = () => toggleReplayMode();
+    window.addEventListener('dm:toggle-replay', onToggleEvt);
+    return () => window.removeEventListener('dm:toggle-replay', onToggleEvt);
+  }, [toggleReplayMode]);
+
+  useEffect(() => {
+    return onActiveBarsUpdated((bars) => {
+      if (bars.length === 0) return;
+      const last = bars[bars.length - 1];
+      setCurrentReplayBar(last);
+      replayBroker.updateMark(marketSymbolRef.current, last.close, last.time);
+    });
+  }, []);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => wsRef.current?.resize());
+    const t = window.setTimeout(() => wsRef.current?.resize(), 60);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [replayOpen, replayPanelExpanded, activePanel, isFullscreen]);
+
+  useEffect(() => {
+    if (!replayOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (askOpen) return;
+      const target = e.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+      if (e.key === 'Escape' && pickingReplayCut) {
+        e.preventDefault();
+        setPickingReplayCut(false);
+        return;
+      }
+      if (!replayState.active) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (wsRef.current?.replay?.state?.playing) wsRef.current.replay.pause();
+        else if (wsRef.current?.replay?.state?.remaining === 0) {
+          void replayExtenderRef.current?.requestExtendAndContinue({ play: true });
+        } else wsRef.current?.replay?.play(replaySpeedMs);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (wsRef.current?.replay?.state?.remaining === 0) {
+          void replayExtenderRef.current?.requestExtendAndContinue({ step: true });
+        } else wsRef.current?.replay?.step();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [replayOpen, pickingReplayCut, replayState.active, replaySpeedMs, askOpen]);
+
+  useEffect(() => {
+    return onMarketRateLimit((ev) => {
+      replayExtenderRef.current?.notifyRateLimit(ev.blockedUntil);
+      if (wsRef.current?.replay?.state?.playing) {
+        wsRef.current.replay.pause();
+      }
+      const sec = Math.max(1, Math.ceil((ev.blockedUntil - Date.now()) / 1000));
+      setReplayNotice({
+        kind: 'rate_limited',
+        retryUntilMs: ev.blockedUntil,
+        text: `Binance 限频冷却中，约 ${sec}s 后恢复（已自动暂停）`,
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (replayNotice?.kind !== 'rate_limited' || !replayNotice.retryUntilMs) return;
+    const until = replayNotice.retryUntilMs;
+    const timer = window.setInterval(() => {
+      const sec = Math.ceil((until - Date.now()) / 1000);
+      if (sec <= 0) {
+        setReplayNotice(null);
+      } else {
+        setReplayNotice({
+          kind: 'rate_limited',
+          retryUntilMs: until,
+          text: `Binance 限频冷却中，约 ${sec}s 后恢复（已自动暂停）`,
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [replayNotice?.kind, replayNotice?.retryUntilMs]);
+
+  const exitFullscreen = useCallback(() => {
+    wsRef.current?.setFullscreen(false);
+    setIsFullscreen(false);
+  }, []);
+
+  const openChartSettings = useCallback(() => {
+    wsRef.current?.active?.chart.renderer.openSettings();
+  }, []);
+
+  const handleRunPineScript = async (
+    rawSource: string,
+    targetHandleId?: string
+  ): Promise<PineRunOutcome> => {
+    const chart = wsRef.current?.active?.chart;
+    if (!chart) {
+      return { ok: false, error: '图表尚未初始化完成，请稍后重试。' };
+    }
+
+    const compat = preparePineSource(rawSource);
+
+    if (targetHandleId) {
+      const existing = chart.indicators().find((h) => h.id === targetHandleId);
+      if (existing) {
+        const res = await existing.updateCode(compat.code);
+        refreshScriptIndicators();
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: res.error?.message || '更新脚本失败',
+            notes: compat.notes,
+          };
+        }
+        return {
+          ok: true,
+          title: existing.title,
+          handleId: existing.id,
+          notes: compat.notes,
+          stats: '已热更新',
+        };
+      }
+    }
+
+    const res = await chart.runIndicator(compat.code, { language: 'pine' });
+    refreshScriptIndicators();
+    if (!res.ok || !res.handle) {
+      return {
+        ok: false,
+        error: res.error?.message || 'Pine 脚本编译/运行失败',
+        notes: compat.notes,
+      };
+    }
+
+    const scene = chart.inspect();
+    const indSummary = scene.indicators.find((x) => x.id === res.handle?.id);
+    const parts: string[] = [];
+    if (indSummary) {
+      const seriesCount = Object.values(indSummary.series ?? {}).reduce((sum, n) => sum + n, 0);
+      if (seriesCount) parts.push(`${seriesCount} 序列`);
+      if (indSummary.boxes) parts.push(`${indSummary.boxes} 箱体`);
+      if (indSummary.lines) parts.push(`${indSummary.lines} 线段`);
+      if (indSummary.tables) parts.push(`${indSummary.tables} 表格`);
+      if (indSummary.labels) parts.push(`${indSummary.labels} 标签`);
+      if (indSummary.barColors) parts.push(`${indSummary.barColors} K线着色`);
+    } else if (scene.totals.series) {
+      parts.push(`${scene.totals.series} 序列`);
+    }
+
+    return {
+      ok: true,
+      title: indSummary?.title || res.handle.title,
+      handleId: res.handle.id,
+      notes: compat.notes,
+      stats: parts.join(', '),
+    };
+  };
+
+  const handleRemoveIndicator = (id: string) => {
+    const chart = wsRef.current?.active?.chart;
+    if (!chart) return;
+    const target = chart.indicators().find((h) => h.id === id);
+    target?.remove();
+    refreshScriptIndicators();
+  };
+
+  const handleAiCommand = (raw: string): string => {
+    const q = raw.toLowerCase();
+    const ws = wsRef.current;
+    if (!ws) return '图表尚未就绪，请稍后再试。';
+
+    if (q.includes('footprint') || q.includes('足迹')) {
+      ws.active?.chart.renderer.set('priceStyle', 'footprint');
+      return '已将当前图表切换为「足迹图 (Footprint)」。';
+    }
+    if (q.includes('volume profile') || q.includes('vp') || q.includes('成交量分布')) {
+      ws.active?.chart.renderer.set('priceStyle', 'volume-profile');
+      return '已开启「成交量分布 (Volume Profile)」。';
+    }
+    if (q.includes('蜡烛') || q.includes('candle')) {
+      ws.active?.chart.renderer.set('priceStyle', 'candles');
+      return '已恢复标准蜡烛图。';
+    }
+    if (q.includes('亮色') || q.includes('light')) {
+      setTheme('light');
+      return '已切换为亮色主题。';
+    }
+    if (q.includes('暗色') || q.includes('dark')) {
+      setTheme('dark');
+      return '已切换为暗色主题。';
+    }
+    if (q.includes('四宫格') || q.includes('4图') || q.includes('layout 4')) {
+      ws.setLayout('4');
+      return '已切换为 4 图联动布局。';
+    }
+    if (q.includes('单图') || q.includes('layout 1')) {
+      ws.setLayout('1');
+      return '已切换为单图布局。';
+    }
+    if (q.includes('自选') || q.includes('watchlist')) {
+      setActivePanel('watchlist');
+      return '已打开右侧「自选列表」面板。';
+    }
+    if (q.includes('警报') || q.includes('提醒') || q.includes('alert')) {
+      setActivePanel('alerts');
+      return '已打开右侧「警报中心」面板，可授权并测试浏览器桌面通知与提示音。';
+    }
+    if (q.includes('回放') || q.includes('replay')) {
+      openReplayMode();
+      return '已打开「K线回放与模拟交易验证系统」。请点击图表中的K线或使用快捷回退按钮开始回放。';
+    }
+    if (q.includes('15m')) {
+      ws.active?.chart.setMarket({ symbol: ws.active.symbol, timeframe: '15' });
+      return '已切换时间周期为 15m。';
+    }
+    if (q.includes('1h') || q.includes('60')) {
+      ws.active?.chart.setMarket({ symbol: ws.active.symbol, timeframe: '60' });
+      return '已切换时间周期为 1h。';
+    }
+    if (q.includes('1d') || q.includes('日线')) {
+      ws.active?.chart.setMarket({ symbol: ws.active.symbol, timeframe: 'D' });
+      return '已切换时间周期为 1D 日线。';
+    }
+    if (q.includes('ustec') || q.includes('nasdaq') || q.includes('纳指')) {
+      ws.active?.chart.setMarket({ symbol: 'ICMARKETS:USTEC', timeframe: ws.active.timeframe });
+      return '已切换品种为 ICMARKETS:USTEC。';
+    }
+    if (q.includes('xau') || q.includes('黄金') || q.includes('gold')) {
+      ws.active?.chart.setMarket({ symbol: 'ICMARKETS:XAUUSD', timeframe: ws.active.timeframe });
+      return '已切换品种为 ICMARKETS:XAUUSD。';
+    }
+    if (q.includes('nvda')) {
+      ws.active?.chart.setMarket({ symbol: 'BINANCE:NVDAUSDT.P', timeframe: ws.active.timeframe });
+      return '已切换品种为 BINANCE:NVDAUSDT.P。';
+    }
+    if (q.includes('eurusd')) {
+      ws.active?.chart.setMarket({ symbol: 'ICMARKETS:EURUSD', timeframe: ws.active.timeframe });
+      return '已切换品种为 ICMARKETS:EURUSD。';
+    }
+    if (q.includes('btc')) {
+      ws.active?.chart.setMarket({ symbol: 'BINANCE:BTCUSDT.P', timeframe: ws.active.timeframe });
+      return '已切换品种为 BINANCE:BTCUSDT.P。';
+    }
+    if (q.includes('eth')) {
+      ws.active?.chart.setMarket({ symbol: 'BINANCE:ETHUSDT.P', timeframe: ws.active.timeframe });
+      return '已切换品种为 BINANCE:ETHUSDT.P。';
+    }
+    if (q.includes('sol')) {
+      ws.active?.chart.setMarket({ symbol: 'BINANCE:SOLUSDT.P', timeframe: ws.active.timeframe });
+      return '已切换品种为 BINANCE:SOLUSDT.P。';
+    }
+    return '已收到指令！目前支持：足迹图、成交量分布、蜡烛图、15m/1h/1D、USTEC/XAUUSD/NVDA/BTC/ETH/SOL、四宫格/单图、亮色/暗色主题、自选列表。';
+  };
+
+  const triggerVelaPanel = (kind: 'objectTree' | 'dataWindow') => {
+    const ws = wsRef.current as unknown as {
+      openPanel?: (id: string) => void;
+      togglePanel?: (id: string) => void;
+    } | null;
+    if (!ws) return;
+    if (ws.togglePanel) ws.togglePanel(kind);
+    else if (ws.openPanel) ws.openPanel(kind);
+  };
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+
+  return (
+    <div className={`of-app-root${isFullscreen ? ' of-app-root--fullscreen' : ''}`}>
+      {!isFullscreen && (
+        <WorkspaceTabStrip
+          authSlot={
+            <AuthMenu
+              user={authUser}
+              authLoading={authLoading}
+              syncStatus={syncStatus}
+              lastSyncedAt={lastSyncedAt}
+              syncError={syncError}
+              remoteNewerAt={remoteNewerInfo?.updatedAt ?? null}
+              onOpenAuthModal={() => setAuthModalOpen(true)}
+              onSyncPushNow={() => {
+                void pushLocalToCloud({ force: true });
+              }}
+              onSyncPullNow={() => {
+                void pullFromCloudNow({ forceApply: true });
+              }}
+              onLogout={() => {
+                void handleLogout();
+              }}
+            />
+          }
+          tabs={tabs}
+          activeTabId={activeTabId}
+          collapsed={stripCollapsed}
+          theme={theme}
+          isFootprint={marketInfo.priceStyle === 'footprint'}
+          showDom={showDom}
+          replayOpen={replayOpen}
+          historicalActive={Boolean(historicalStatus)}
+          onSelectTab={setActiveTabId}
+          onAddTab={() => {
+            const idx = tabs.length + 1;
+            const id = `ws-${Date.now()}`;
+            setTabs((t) => [...t, { id, name: `Workspace ${idx}`, symbol: 'BINANCE:BTCUSDT.P', timeframe: '5' }]);
+            setActiveTabId(id);
+          }}
+          onCloseTab={(id) => {
+            setTabs((prev) => {
+              const next = prev.filter((t) => t.id !== id);
+              if (activeTabId === id && next.length > 0) setActiveTabId(next[0].id);
+              return next;
+            });
+          }}
+          onToggleCollapse={() => setStripCollapsed((c) => !c)}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onToggleFootprint={toggleFootprint}
+          onToggleDom={() => setShowDom((d) => !d)}
+          onToggleReplay={toggleReplayMode}
+          onOpenGoToTime={() => setGoToOpen(true)}
+          onOpenSettings={openChartSettings}
+          onOpenAskAi={() => setAskOpen(true)}
+        />
+      )}
+
+      {!isFullscreen && remoteNewerInfo && authUser && !syncConflict && (
+        <div className="of-sync-banner" data-testid="sync-remote-banner">
+          <div className="of-sync-banner-left">
+            <CloudDownload size={14} />
+            <span>
+              检测到另一台设备更新了工作区布局（
+              {new Date(remoteNewerInfo.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })}）
+            </span>
+          </div>
+          <div className="of-sync-banner-actions">
+            <button
+              type="button"
+              className="of-sync-banner-btn primary"
+              data-testid="sync-banner-pull"
+              onClick={() => {
+                void pullFromCloudNow({ forceApply: true });
+              }}
+            >
+              一键拉取最新
+            </button>
+            <button
+              type="button"
+              className="of-sync-banner-btn"
+              onClick={() => {
+                setRemoteNewerInfo(null);
+                setSyncStatus('synced');
+              }}
+              aria-label="忽略提示"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="of-main-body">
+        <div className="of-chart-column">
+          {!isFullscreen && replayOpen && (
+            <ReplayBar
+              symbol={marketInfo.symbol}
+              replayActive={replayState.active}
+              playing={replayState.playing}
+              pickingCut={pickingReplayCut}
+              replayLoading={replayLoading}
+              replayNotice={replayNotice}
+              cursorTime={replayState.cursorTime}
+              remaining={replayState.remaining}
+              intervalMs={replayState.playing ? replayState.intervalMs : replaySpeedMs}
+              currentPrice={currentReplayBar?.close ?? marketInfo.lastPrice}
+              panelExpanded={replayPanelExpanded}
+              onTogglePickCut={() => setPickingReplayCut((p) => !p)}
+              onQuickStart={handleQuickStartReplay}
+              onJumpToDate={handleJumpToDate}
+              onOpenGoToTime={() => setGoToOpen(true)}
+              onTogglePlay={handleToggleReplayPlay}
+              onStep={handleStepReplay}
+              onChangeSpeed={handleChangeReplaySpeed}
+              onTogglePanel={() => setReplayPanelExpanded((e) => !e)}
+              onExitReplay={() => {
+                void exitReplayMode();
+              }}
+            />
+          )}
+
+          {!replayOpen && (
+            <HistoricalStatusBar
+              status={historicalStatus}
+              isFullscreen={isFullscreen}
+              onExitHistorical={(cellId) => {
+                void historicalJumpRef.current?.exitHistoricalView(cellId);
+              }}
+              onClearHighlight={(cellId) => {
+                historicalJumpRef.current?.clearHighlight(cellId);
+              }}
+              onReopenGoTo={() => setGoToOpen(true)}
+              onStartReplayHere={(timestampMs) => {
+                setReplayOpen(true);
+                setReplayPanelExpanded(true);
+                void startReplayAtTimestamp(timestampMs);
+              }}
+            />
+          )}
+
+          <VelaHost
+            key={`${activeTab.id}:${syncHydrationSeq}`}
+            theme={theme}
+            persistKey={`dmcharts-mkt-${activeTab.id}`}
+            initialSymbol={activeTab.symbol}
+            initialTimeframe={activeTab.timeframe}
+            pickingReplayCut={pickingReplayCut}
+            replaySpeedMs={replaySpeedMs}
+            replayExtenderRef={replayExtenderRef}
+            historicalJumpRef={historicalJumpRef}
+            onWorkspaceReady={(ws) => {
+              wsRef.current = ws;
+              refreshScriptIndicators();
+            }}
+            onMarketChange={handleMarketChange}
+            onThemeChangeFromChart={setTheme}
+            onFullscreenChange={setIsFullscreen}
+            onReplayCutPicked={handleReplayCutPicked}
+            onReplayStateChange={setReplayState}
+            onReplayBarRevealed={handleReplayBarRevealed}
+            onReplayNoticeChange={setReplayNotice}
+            onHistoricalStatusChange={setHistoricalStatus}
+            onOpenSymbolSearch={handleVelaOpenSymbolSearch}
+            onTypeSymbolSearch={handleVelaTypeSymbolSearch}
+            onCloseSymbolSearch={handleCloseSymbolSearch}
+            isSymbolSearchOpen={isSymbolSearchOpen}
+            onOpenAlerts={() => setActivePanel((cur) => (cur === 'alerts' ? null : 'alerts'))}
+            onCrosshairPriceChange={(price) => {
+              crosshairPriceRef.current = price;
+            }}
+          />
+
+          {!isFullscreen && replayOpen && (
+            <ReplayPanel
+              symbol={marketInfo.symbol}
+              currentBar={currentReplayBar}
+              replayActive={replayState.active}
+              expanded={replayPanelExpanded}
+              onToggleExpanded={() => setReplayPanelExpanded((e) => !e)}
+              onStepOne={handleStepReplay}
+            />
+          )}
+
+          {!isFullscreen && (
+            <DomWidget
+              open={showDom}
+              symbol={marketInfo.symbol}
+              lastPrice={marketInfo.lastPrice}
+              onClose={() => setShowDom(false)}
+            />
+          )}
+
+          {!isFullscreen && !replayOpen && <SessionsClock />}
+          <AlertToastStack />
+        </div>
+
+        {!isFullscreen && (
+          <>
+            <SidePanels
+              activePanel={activePanel}
+              activeSymbol={marketInfo.symbol}
+              activePrice={marketInfo.lastPrice}
+              externalAlertDraft={alertDraft}
+              scriptIndicators={scriptIndicators}
+              onClose={() => setActivePanel(null)}
+              onSelectSymbol={handleSelectSymbol}
+              onOpenSymbolSearch={openSymbolSearchModal}
+              onApplyPreset={handleApplyPreset}
+              onRunPineScript={handleRunPineScript}
+              onRemoveIndicator={handleRemoveIndicator}
+            />
+
+            <RightRail
+              activePanel={activePanel}
+              showDom={showDom}
+              onTogglePanel={(id) => {
+                if (id === 'pine') refreshScriptIndicators();
+                setActivePanel((cur) => (cur === id ? null : id));
+              }}
+              onToggleDom={() => setShowDom((d) => !d)}
+              onTriggerVelaPanel={triggerVelaPanel}
+            />
+          </>
+        )}
+      </div>
+
+      {isFullscreen && (
+        <button
+          type="button"
+          className="of-fs-exit-btn"
+          onClick={exitFullscreen}
+          title="退出全屏 (Shift+F)"
+        >
+          <Minimize2 size={14} />
+          <span>退出全屏</span>
+          <span className="of-kbd">Shift+F</span>
+        </button>
+      )}
+
+      <AskAiModal open={askOpen} onClose={() => setAskOpen(false)} onCommand={handleAiCommand} />
+      <GoToTimeModal
+        open={goToOpen}
+        symbol={marketInfo.symbol}
+        timeframe={marketInfo.timeframe}
+        chartTimeZone={getChartDisplayTimeZone(wsRef.current)}
+        replayOpen={replayOpen}
+        initialTimestampMs={
+          replayState.cursorTime ?? historicalStatus?.targetTime ?? null
+        }
+        onClose={() => setGoToOpen(false)}
+        onJumpBrowse={async (targetMs, resolvedTimeZone) => {
+          const mgr = historicalJumpRef.current;
+          if (!mgr) {
+            return { ok: false, error: '图表尚未初始化完成，请稍后重试' };
+          }
+          if (replayOpen) {
+            await exitReplayMode();
+          }
+          return mgr.jumpToTimestamp(targetMs, { timeZone: resolvedTimeZone });
+        }}
+        onJumpReplay={async (targetMs) => {
+          await startReplayAtTimestamp(targetMs);
+        }}
+      />
+      <ExportCsvModal
+        open={exportCsvOpen}
+        ws={wsRef.current}
+        onClose={() => setExportCsvOpen(false)}
+      />
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+      />
+      <SyncConflictModal
+        open={Boolean(syncConflict)}
+        localState={syncConflict?.localState ?? null}
+        cloudState={syncConflict?.cloudState ?? null}
+        cloudUpdatedAt={syncConflict?.cloudUpdatedAt ?? 0}
+        busy={syncConflictBusy}
+        onUseCloud={() => {
+          if (!syncConflict || !authUser) return;
+          applyCloudSnapshot(
+            authUser,
+            syncConflict.cloudState,
+            syncConflict.cloudRevision,
+            syncConflict.cloudUpdatedAt,
+            syncConflict.cloudHash
+          );
+        }}
+        onUseLocal={async () => {
+          if (!authUser) return;
+          setSyncConflictBusy(true);
+          try {
+            const ok = await pushLocalToCloud({ force: true, overrideUser: authUser });
+            if (ok) setSyncConflict(null);
+          } finally {
+            setSyncConflictBusy(false);
+          }
+        }}
+        onCancel={() => {
+          setSyncConflict(null);
+        }}
+      />
+      <SymbolSearchModal
+        open={symbolSearch.open}
+        initialQuery={symbolSearch.query}
+        initialSource={symbolSearch.source}
+        initialCategory={symbolSearch.category}
+        watchlistOnlyHint={symbolSearch.watchlistOnlyHint}
+        targetGroupId={symbolSearch.targetGroupId}
+        targetGroupName={symbolSearch.targetGroupName}
+        pickOverride={symbolSearch.pickOverride}
+        onClose={handleCloseSymbolSearch}
+        onSelectSymbol={handleSelectSymbol}
+      />
+    </div>
+  );
+}

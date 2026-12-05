@@ -1,0 +1,693 @@
+import { useEffect, useRef, type MutableRefObject } from 'react';
+import { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { registerLocale } from '@luxalgo/vela/plugin';
+import { SURFACE_OPEN_EVENT } from '@luxalgo/vela/ui';
+import { PineWorkerEngine } from '@luxalgo/vela-pinets';
+import zhHans from '@luxalgo/vela/locales/zh-Hans';
+import {
+  createTradingViewProviders,
+  sameTvSymbol,
+  setReplayHistoryAnchor,
+  toFullTvSymbol,
+  tvPriceBus,
+} from './tradingViewProvider';
+import { registerOrderflowPlugins } from './orderflowPlugins';
+import {
+  setPositionLabelSymbol,
+  wireSplitPositionTools,
+  type SplitPositionController,
+} from './positionTools';
+import {
+  createReplayExtender,
+  type ReplayExtenderHandle,
+  type ReplayNotice,
+} from './replayExtender';
+import { createReplayMultiTfSync } from './replayMultiTfSync';
+import type { ReplayBar } from './replayBroker';
+import { setReplayOverlaySymbol } from './replayOverlay';
+import {
+  loadSavedStyle,
+  mountSettingsTemplatesControl,
+  persistActiveStyle,
+} from './chartTemplates';
+import {
+  createHistoricalJumpManager,
+  type ActiveHistoricalStatus,
+  type HistoricalJumpManager,
+} from './historicalJump';
+import {
+  attachShiftKeyTracker,
+  copyWorkspaceScreenshot,
+  createDrawingClipboardManager,
+  isShiftHeld,
+} from './drawingClipboard';
+import { wireCustomTimeframeMenu } from './customTimeframes';
+import { createSyncedVelaStorage, notifySyncedStorageChange } from './cloudSync';
+
+export interface ActiveMarketInfo {
+  symbol: string;
+  timeframe: string;
+  priceStyle: string;
+  lastPrice?: number;
+}
+
+export interface HostReplayState {
+  active: boolean;
+  playing: boolean;
+  cursorTime: number | null;
+  remaining: number;
+  intervalMs: number;
+}
+
+interface VelaHostProps {
+  theme: 'dark' | 'light';
+  persistKey: string;
+  initialSymbol?: string;
+  initialTimeframe?: string;
+  pickingReplayCut?: boolean;
+  replaySpeedMs?: number;
+  replayExtenderRef?: MutableRefObject<ReplayExtenderHandle | null>;
+  historicalJumpRef?: MutableRefObject<HistoricalJumpManager | null>;
+  onWorkspaceReady: (ws: VelaWorkspace) => void;
+  onMarketChange: (info: ActiveMarketInfo) => void;
+  onThemeChangeFromChart: (theme: 'dark' | 'light') => void;
+  onFullscreenChange: (on: boolean) => void;
+  onReplayCutPicked?: (time: number) => void;
+  onReplayStateChange?: (state: HostReplayState) => void;
+  onReplayBarRevealed?: (symbol: string, bar: ReplayBar) => void;
+  onReplayNoticeChange?: (notice: ReplayNotice | null) => void;
+  onHistoricalStatusChange?: (status: ActiveHistoricalStatus | null) => void;
+  onOpenSymbolSearch?: (initialQuery: string, onPickOverride?: (symbol: string) => void) => void;
+  onTypeSymbolSearch?: (text: string) => void;
+  onCloseSymbolSearch?: () => void;
+  isSymbolSearchOpen?: () => boolean;
+  onOpenAlerts?: () => void;
+  onCrosshairPriceChange?: (price: number | null) => void;
+}
+
+function inferThemeMode(payload: unknown): 'dark' | 'light' | null {
+  if (payload === 'dark' || payload === 'light') return payload;
+  if (payload && typeof payload === 'object') {
+    const bg = (payload as { background?: unknown }).background;
+    if (typeof bg === 'string') {
+      const m = bg.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+      if (m) {
+        const hex =
+          m[1].length === 3
+            ? m[1]
+                .split('')
+                .map((c) => c + c)
+                .join('')
+            : m[1];
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        return luma > 0.5 ? 'light' : 'dark';
+      }
+    }
+  }
+  return null;
+}
+
+export function VelaHost({
+  theme,
+  persistKey,
+  initialSymbol = 'BINANCE:BTCUSDT.P',
+  initialTimeframe = '5',
+  pickingReplayCut = false,
+  replaySpeedMs = 1000,
+  replayExtenderRef,
+  historicalJumpRef,
+  onWorkspaceReady,
+  onMarketChange,
+  onThemeChangeFromChart,
+  onFullscreenChange,
+  onReplayCutPicked,
+  onReplayStateChange,
+  onReplayBarRevealed,
+  onReplayNoticeChange,
+  onHistoricalStatusChange,
+  onOpenSymbolSearch,
+  onTypeSymbolSearch,
+  onCloseSymbolSearch,
+  isSymbolSearchOpen,
+  onOpenAlerts,
+  onCrosshairPriceChange,
+}: VelaHostProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const wsRef = useRef<VelaWorkspace | null>(null);
+
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const appliedThemeRef = useRef<'dark' | 'light'>(theme);
+  const suppressConfigSaveUntilRef = useRef(0);
+  const pickingReplayCutRef = useRef(pickingReplayCut);
+  pickingReplayCutRef.current = pickingReplayCut;
+  const replaySpeedMsRef = useRef(replaySpeedMs);
+  replaySpeedMsRef.current = replaySpeedMs;
+  const posCtlRef = useRef<SplitPositionController | null>(null);
+
+  const onWorkspaceReadyRef = useRef(onWorkspaceReady);
+  onWorkspaceReadyRef.current = onWorkspaceReady;
+  const onMarketChangeRef = useRef(onMarketChange);
+  onMarketChangeRef.current = onMarketChange;
+  const onThemeChangeRef = useRef(onThemeChangeFromChart);
+  onThemeChangeRef.current = onThemeChangeFromChart;
+  const onFullscreenChangeRef = useRef(onFullscreenChange);
+  onFullscreenChangeRef.current = onFullscreenChange;
+  const onReplayCutPickedRef = useRef(onReplayCutPicked);
+  onReplayCutPickedRef.current = onReplayCutPicked;
+  const onReplayStateChangeRef = useRef(onReplayStateChange);
+  onReplayStateChangeRef.current = onReplayStateChange;
+  const onReplayBarRevealedRef = useRef(onReplayBarRevealed);
+  onReplayBarRevealedRef.current = onReplayBarRevealed;
+  const onReplayNoticeChangeRef = useRef(onReplayNoticeChange);
+  onReplayNoticeChangeRef.current = onReplayNoticeChange;
+  const onHistoricalStatusChangeRef = useRef(onHistoricalStatusChange);
+  onHistoricalStatusChangeRef.current = onHistoricalStatusChange;
+  const onOpenSymbolSearchRef = useRef(onOpenSymbolSearch);
+  onOpenSymbolSearchRef.current = onOpenSymbolSearch;
+  const onTypeSymbolSearchRef = useRef(onTypeSymbolSearch);
+  onTypeSymbolSearchRef.current = onTypeSymbolSearch;
+  const onCloseSymbolSearchRef = useRef(onCloseSymbolSearch);
+  onCloseSymbolSearchRef.current = onCloseSymbolSearch;
+  const isSymbolSearchOpenRef = useRef(isSymbolSearchOpen);
+  isSymbolSearchOpenRef.current = isSymbolSearchOpen;
+  const onOpenAlertsRef = useRef(onOpenAlerts);
+  onOpenAlertsRef.current = onOpenAlerts;
+  const onCrosshairPriceChangeRef = useRef(onCrosshairPriceChange);
+  onCrosshairPriceChangeRef.current = onCrosshairPriceChange;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const bootTheme = themeRef.current;
+    appliedThemeRef.current = bootTheme;
+
+    registerLocale({
+      ...zhHans,
+      messages: {
+        ...zhHans.messages,
+        'widget.topbar.fullscreen': '全屏 (Shift+F)',
+        'workspace.fullscreen.hint': '按 Shift+F 退出全屏',
+        'drawing.bar.duplicate': '克隆 (原位复制)',
+        'widget.objectTree.duplicate': '克隆 (原位复制)',
+        'widget.objectTree.duplicateSelected': '克隆所选画图',
+        'widget.topbar.screenshot': '复制截图到剪贴板 (Shift+点击下载)',
+        'widget.moreDrawer.screenshot': '复制截图',
+        'workspace.keys.screenshot': '复制布局截图到剪贴板',
+      },
+    });
+    registerOrderflowPlugins();
+
+    const ws = new VelaWorkspace(el, {
+      layout: '1',
+      symbol: initialSymbol,
+      timeframe: initialTimeframe,
+      bars: 1500,
+      theme: bootTheme,
+      live: true,
+      persist: persistKey,
+      storage: createSyncedVelaStorage(),
+      locale: 'zh-Hans',
+      sync: { viewport: true },
+      upColor: bootTheme === 'dark' ? '#089981' : '#067765',
+      downColor: bootTheme === 'dark' ? '#f23645' : '#c22b37',
+      engines: {
+        pine: () => new PineWorkerEngine(),
+      },
+      providers: createTradingViewProviders(),
+    });
+
+    wsRef.current = ws;
+
+    const disposeCustomTimeframes = wireCustomTimeframeMenu(ws);
+
+    const wsAny = ws as unknown as {
+      symbolPicker?: {
+        open?: (initialQuery?: string, pickerOpts?: { onSelect?: (ticker: string) => void }) => void;
+        type?: (text: string) => void;
+        close?: () => void;
+        isOpen?: boolean;
+      };
+      openAlertsMenu?: (anchor?: unknown) => void;
+      keymap?: { rebind?: (id: string, keys: string | string[] | null) => void };
+      onFullscreenEscape?: (ev: KeyboardEvent) => void;
+      toastHost?: { show?: (msg: string, tone?: string) => void };
+      drawToolbar?: {
+        width?: number;
+        root?: HTMLElement;
+        collapseBtn?: HTMLElement | null;
+        styleRoot?: () => void;
+        rebuild?: () => void;
+        makeButton?: (svg: string, title: string, onClick: () => void) => HTMLButtonElement;
+      };
+      syncRows?: () => Array<{ id: string; label: string; checked: boolean }>;
+      topbar?: { setLayout?: (id: string) => void };
+    };
+
+    // Expose "Sync Time (Pan & Zoom)" in Vela's built-in Layout Sync menu and default it ON once
+    const vpInitFlag = `dmcharts-vp-sync-init:${persistKey}`;
+    try {
+      if (window.localStorage.getItem(vpInitFlag) !== '1') {
+        window.localStorage.setItem(vpInitFlag, '1');
+        notifySyncedStorageChange(vpInitFlag);
+        if (!ws.sync.get('viewport')) {
+          ws.sync.set('viewport', true);
+        }
+      }
+    } catch {
+      // ignore storage failure
+    }
+    const origSyncRows = wsAny.syncRows?.bind(ws);
+    if (typeof origSyncRows === 'function') {
+      wsAny.syncRows = () => [
+        ...origSyncRows(),
+        {
+          id: 'viewport',
+          label: '时间（平移与缩放）',
+          checked: Boolean(ws.sync.get('viewport')),
+        },
+      ];
+      wsAny.topbar?.setLayout?.(ws.layout.id);
+    }
+
+    // Fullscreen hotkey: Shift+F exclusively (unbind Alt+Enter and disable Vela's Esc exit)
+    wsAny.keymap?.rebind?.('chart.fullscreen', 'shift+f');
+    wsAny.onFullscreenEscape = () => {};
+
+    const clearActiveSymbolDrawings = () => {
+      const activeCell = ws.active;
+      if (!activeCell) return;
+      const activeSym = activeCell.symbol || initialSymbol;
+      const displaySym = activeSym.includes(':') ? activeSym.split(':', 2)[1] : activeSym;
+      const allCells = typeof ws.cells === 'function' ? ws.cells() : [activeCell];
+      const matchingCells = allCells.filter((c) => sameTvSymbol(c.symbol || '', activeSym));
+      const targets = matchingCells.length > 0 ? matchingCells : [activeCell];
+
+      let total = 0;
+      for (const c of targets) {
+        const drawingsApi = c.chart.drawings as unknown as {
+          toJSON?: () => { drawings?: unknown[] };
+          clear?: () => void;
+        };
+        const count = drawingsApi.toJSON?.()?.drawings?.length ?? 0;
+        total += count;
+        drawingsApi.clear?.();
+      }
+      wsAny.toastHost?.show?.(
+        total > 0 ? `已清除 ${displaySym} 的 ${total} 个绘图 (Ctrl+Z 可撤销)` : `${displaySym} 当前无绘图`,
+        'info'
+      );
+    };
+
+    const CLEAR_DRAWINGS_TRASH_SVG =
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4"/><path d="M4.2 4.2l.6 8.5a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.5"/><path d="M6.6 6.8v4.2M9.4 6.8v4.2"/></svg>';
+
+    const injectClearDrawingsBtn = () => {
+      const dtb = wsAny.drawToolbar;
+      const root = dtb?.root;
+      if (!root) return;
+      if (root.querySelector('[data-testid="dtb-clear-drawings"]')) return;
+
+      const label = '一键清除当前标的绘图';
+      let btn: HTMLButtonElement;
+      if (typeof dtb.makeButton === 'function') {
+        btn = dtb.makeButton(CLEAR_DRAWINGS_TRASH_SVG, label, clearActiveSymbolDrawings);
+      } else {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'vela-dtb-btn';
+        btn.innerHTML = `<span class="vela-dtb-hit">${CLEAR_DRAWINGS_TRASH_SVG}</span>`;
+        btn.addEventListener('click', clearActiveSymbolDrawings);
+      }
+      btn.dataset.testid = 'dtb-clear-drawings';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+
+      if (dtb.collapseBtn && dtb.collapseBtn.parentElement === root) {
+        root.insertBefore(btn, dtb.collapseBtn);
+      } else {
+        root.appendChild(btn);
+      }
+    };
+
+    if (wsAny.drawToolbar) {
+      wsAny.drawToolbar.width = 52;
+      wsAny.drawToolbar.styleRoot?.();
+      const origRebuild = wsAny.drawToolbar.rebuild;
+      if (typeof origRebuild === 'function') {
+        wsAny.drawToolbar.rebuild = () => {
+          origRebuild.call(wsAny.drawToolbar);
+          injectClearDrawingsBtn();
+        };
+      }
+      injectClearDrawingsBtn();
+    }
+
+    window.addEventListener('dm:clear-active-drawings', clearActiveSymbolDrawings);
+
+    const posCtl = wireSplitPositionTools(
+      ws,
+      el,
+      () => pickingReplayCutRef.current,
+      () => initialTimeframe
+    );
+    posCtlRef.current = posCtl;
+
+    if (onOpenAlertsRef.current) {
+      wsAny.openAlertsMenu = () => {
+        onOpenAlertsRef.current?.();
+      };
+    }
+    if (wsAny.symbolPicker && onOpenSymbolSearchRef.current) {
+      const picker = wsAny.symbolPicker;
+      picker.open = (initialQuery = '', pickerOpts) => {
+        if (!pickerOpts?.onSelect) {
+          const cells = typeof ws.cells === 'function' ? ws.cells() : [];
+          for (const cell of cells) {
+            cell.chart.renderer.closeDialogs();
+          }
+        }
+        onOpenSymbolSearchRef.current?.(initialQuery, pickerOpts?.onSelect);
+      };
+      picker.type = (text: string) => {
+        onTypeSymbolSearchRef.current?.(text);
+      };
+      picker.close = () => {
+        onCloseSymbolSearchRef.current?.();
+      };
+      try {
+        Object.defineProperty(picker, 'isOpen', {
+          configurable: true,
+          get: () => Boolean(isSymbolSearchOpenRef.current?.()),
+        });
+      } catch {
+        // ignore if non-configurable
+      }
+    }
+
+    const savedStyle = loadSavedStyle();
+    if (savedStyle?.config) {
+      suppressConfigSaveUntilRef.current = Date.now() + 400;
+      const cells = typeof ws.cells === 'function' ? ws.cells() : [];
+      if (cells.length > 0) {
+        for (const cell of cells) {
+          cell.chart.renderer.applyConfig(savedStyle.config);
+        }
+      } else {
+        ws.active?.chart.renderer.applyConfig(savedStyle.config);
+      }
+    }
+
+    onWorkspaceReadyRef.current(ws);
+
+    const markProgrammaticChange = () => {
+      suppressConfigSaveUntilRef.current = Date.now() + 300;
+    };
+
+    const syncThemeFromInternal = (mode: 'dark' | 'light') => {
+      appliedThemeRef.current = mode;
+      themeRef.current = mode;
+      onThemeChangeRef.current(mode);
+    };
+
+    const syncActiveInfo = () => {
+      const cell = ws.active;
+      if (!cell) return;
+      const chart = cell.chart;
+      const sym = cell.symbol || initialSymbol;
+      setReplayOverlaySymbol(sym);
+      setPositionLabelSymbol(sym);
+      const livePrice = tvPriceBus.getLatestPrice(sym);
+
+      onMarketChangeRef.current({
+        symbol: sym,
+        timeframe: cell.timeframe || initialTimeframe,
+        priceStyle: (chart.renderer?.get?.('priceStyle') as string) || 'candles',
+        lastPrice: livePrice,
+      });
+    };
+
+    const unsubPrice = tvPriceBus.onPrice((ticker, price) => {
+      const cell = ws.active;
+      if (!cell) return;
+      const activeSym = cell.symbol || initialSymbol;
+      if (sameTvSymbol(ticker, activeSym)) {
+        onMarketChangeRef.current({
+          symbol: activeSym,
+          timeframe: cell.timeframe || initialTimeframe,
+          priceStyle: (cell.chart.renderer?.get?.('priceStyle') as string) || 'candles',
+          lastPrice: price,
+        });
+      }
+    });
+
+    let activeCellUnsub: (() => void) | null = null;
+    let configSaveTimer: number | null = null;
+
+    const bindActiveCell = () => {
+      activeCellUnsub?.();
+      activeCellUnsub = null;
+      const cell = ws.active;
+      if (!cell) return;
+
+      const u1 = cell.chart.renderer.onConfigChanged(() => {
+        if (Date.now() < suppressConfigSaveUntilRef.current) return;
+        if (configSaveTimer !== null) window.clearTimeout(configSaveTimer);
+        configSaveTimer = window.setTimeout(() => {
+          const cfg = cell.chart.renderer.getConfig() as unknown as Record<string, unknown> | null;
+          if (cfg) {
+            persistActiveStyle({ mode: themeRef.current, config: cfg });
+          }
+        }, 200);
+      });
+
+      const u2 = cell.chart.on('theme:changed', (nextTheme) => {
+        const mode = inferThemeMode(nextTheme);
+        if (!mode) return;
+        syncThemeFromInternal(mode);
+        if (Date.now() < suppressConfigSaveUntilRef.current) return;
+        const cfg = cell.chart.renderer.getConfig() as unknown as Record<string, unknown> | null;
+        persistActiveStyle({ mode, config: cfg ?? undefined });
+      });
+
+      posCtl.installLockOnExisting(cell);
+
+      const u4 = cell.chart.renderer.onClick((ev) => {
+        if (pickingReplayCutRef.current && ev.time !== null && typeof ev.time === 'number') {
+          onReplayCutPickedRef.current?.(ev.time);
+          return;
+        }
+        posCtl.handleChartClick(cell, ev);
+      });
+
+      const u5 = cell.chart.renderer.onCrosshairMove((ev) => {
+        onCrosshairPriceChangeRef.current?.(
+          ev.paneKind === 'study' ? null : (ev.price ?? null)
+        );
+      });
+
+      const u6 = cell.chart.on('drawing:tool', ({ type }) => {
+        if (type) posCtl.cancelArm(false);
+      });
+
+      activeCellUnsub = () => {
+        u1?.();
+        u2?.();
+        u4?.();
+        u5?.();
+        u6?.();
+      };
+    };
+
+    bindActiveCell();
+
+    const tryMountSettingsTemplates = (node: Element | null) => {
+      if (!(node instanceof HTMLElement)) return;
+      if (!node.classList.contains('vela-dialog--settings')) return;
+      mountSettingsTemplatesControl(
+        node,
+        ws,
+        () => themeRef.current,
+        syncThemeFromInternal,
+        markProgrammaticChange
+      );
+    };
+
+    const onSurfaceOpen = (ev: Event) => {
+      const target = ev.target;
+      if (target instanceof HTMLElement && target.classList.contains('vela-dialog--settings')) {
+        tryMountSettingsTemplates(target);
+      }
+    };
+
+    el.addEventListener(SURFACE_OPEN_EVENT, onSurfaceOpen);
+    document.addEventListener(SURFACE_OPEN_EVENT, onSurfaceOpen);
+
+    const dialogObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const added of m.addedNodes) {
+          if (!(added instanceof HTMLElement)) continue;
+          if (added.classList.contains('vela-dialog--settings')) {
+            tryMountSettingsTemplates(added);
+          } else {
+            const nested = added.querySelector('.vela-dialog--settings');
+            if (nested) tryMountSettingsTemplates(nested);
+          }
+        }
+      }
+    });
+    dialogObserver.observe(el, { childList: true, subtree: true });
+
+    const unsubs: Array<() => void> = [];
+    const wsTyped = ws as unknown as {
+      on: (e: string, cb: (payload?: { on?: boolean }) => void) => () => void;
+    };
+
+    const bind = (evt: string, cb: (payload?: { on?: boolean }) => void) => {
+      const u = wsTyped.on(evt, cb);
+      if (typeof u === 'function') unsubs.push(u);
+    };
+
+    bind('cell:active', () => {
+      bindActiveCell();
+      syncActiveInfo();
+    });
+    bind('cell:priceStyle', syncActiveInfo);
+    bind('state:changed', syncActiveInfo);
+    bind('fullscreen:changed', (payload) => {
+      onFullscreenChangeRef.current(Boolean(payload?.on));
+    });
+    bind('theme:changed', () => {
+      const t = (ws as unknown as { theme?: string }).theme;
+      if (t === 'dark' || t === 'light') {
+        syncThemeFromInternal(t);
+      }
+    });
+
+    const emitReplayState = () => {
+      const s = ws.replay.state;
+      onReplayStateChangeRef.current?.({
+        active: s.active,
+        playing: s.playing,
+        cursorTime: s.cursorTime,
+        remaining: s.remaining,
+        intervalMs: s.intervalMs,
+      });
+    };
+
+    const replayUnsubs = [
+      ws.replay.on('replay:start', emitReplayState),
+      ws.replay.on('replay:step', emitReplayState),
+      ws.replay.on('replay:tick', emitReplayState),
+      ws.replay.on('replay:play', emitReplayState),
+      ws.replay.on('replay:pause', emitReplayState),
+      ws.replay.on('replay:end', emitReplayState),
+    ];
+
+    const replayExtender = createReplayExtender(ws, {
+      getSpeedMs: () => replaySpeedMsRef.current,
+      onStateSync: emitReplayState,
+      onNoticeChange: (n) => onReplayNoticeChangeRef.current?.(n),
+    });
+    if (replayExtenderRef) replayExtenderRef.current = replayExtender;
+
+    const replayMultiTfSync = createReplayMultiTfSync(ws, {
+      onEffectiveReplayBar: (sym, bar) => onReplayBarRevealedRef.current?.(sym, bar),
+    });
+
+    const historicalJump = createHistoricalJumpManager(ws, {
+      onStatusChange: (status) => onHistoricalStatusChangeRef.current?.(status),
+    });
+    if (historicalJumpRef) historicalJumpRef.current = historicalJump;
+
+    const unsubShiftTracker = attachShiftKeyTracker();
+    const drawingClipboard = createDrawingClipboardManager(ws, {
+      onPasted: (cell) => posCtl.installLockOnExisting(cell),
+    });
+
+    const onCopyScreenshot = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ forceDownload?: boolean }>).detail;
+      const forceDownload = Boolean(detail?.forceDownload ?? isShiftHeld());
+      void copyWorkspaceScreenshot(ws, { forceDownload });
+    };
+    window.addEventListener('dm:copy-screenshot', onCopyScreenshot);
+
+    const timer = window.setInterval(syncActiveInfo, 1500);
+    syncActiveInfo();
+    emitReplayState();
+
+    return () => {
+      window.clearInterval(timer);
+      if (configSaveTimer !== null) window.clearTimeout(configSaveTimer);
+      window.removeEventListener('dm:copy-screenshot', onCopyScreenshot);
+      window.removeEventListener('dm:clear-active-drawings', clearActiveSymbolDrawings);
+      disposeCustomTimeframes();
+      drawingClipboard.dispose();
+      unsubShiftTracker();
+      historicalJump.dispose();
+      if (historicalJumpRef) historicalJumpRef.current = null;
+      replayMultiTfSync.dispose();
+      replayExtender.dispose();
+      if (replayExtenderRef) replayExtenderRef.current = null;
+      posCtl.dispose();
+      posCtlRef.current = null;
+      el.removeEventListener(SURFACE_OPEN_EVENT, onSurfaceOpen);
+      document.removeEventListener(SURFACE_OPEN_EVENT, onSurfaceOpen);
+      dialogObserver.disconnect();
+      replayUnsubs.forEach((u) => u());
+      activeCellUnsub?.();
+      unsubPrice();
+      unsubs.forEach((u) => u());
+      onFullscreenChangeRef.current(false);
+      setReplayHistoryAnchor(null);
+      ws.destroy();
+      wsRef.current = null;
+    };
+  }, [persistKey]);
+
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+    for (const cell of cells) {
+      cell.chart.renderer.set(
+        'drawingsInteractive',
+        !pickingReplayCut && !(posCtlRef.current?.isArmed() ?? false)
+      );
+      cell.chart.renderer.set(
+        'crosshairOverride',
+        pickingReplayCut
+          ? {
+              horizontal: false,
+              color: '#2962ff',
+              width: 2,
+              style: 'solid',
+              opacity: 0.95,
+              shadeRight: { color: 'rgba(41, 98, 255, 0.12)' },
+            }
+          : null
+      );
+    }
+  }, [pickingReplayCut]);
+
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    if (appliedThemeRef.current === theme) return;
+    try {
+      appliedThemeRef.current = theme;
+      suppressConfigSaveUntilRef.current = Date.now() + 250;
+      ws.setTheme(theme);
+      const cfg = ws.active?.chart.renderer.getConfig() as unknown as Record<string, unknown> | undefined;
+      persistActiveStyle({ mode: theme, config: cfg });
+    } catch {
+      // ignore if workspace is mid-destroy
+    }
+  }, [theme]);
+
+  return <div ref={containerRef} className="of-vela-host" />;
+}

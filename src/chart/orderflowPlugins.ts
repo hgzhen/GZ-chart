@@ -1,0 +1,655 @@
+import {
+  registerChartType,
+  registerDrawingAction,
+  registerIcon,
+  registerRendererLayer,
+  registerWidgetAction,
+  type WidgetContext,
+} from '@luxalgo/vela/plugin';
+import { formatAlertPrice } from './alertStore';
+import {
+  getDrawingClipboard,
+  isShiftHeld,
+  type SerializedDrawingDoc,
+} from './drawingClipboard';
+import { registerJumpHighlightLayer } from './jumpHighlightOverlay';
+import { registerReplayOverlayLayer } from './replayOverlay';
+import { toFullTvSymbol, tvPriceBus } from './tradingViewProvider';
+
+let registered = false;
+let dynamicAlertLabel = '添加价格警报...';
+let lastMenuTarget: { symbol: string; price: number } | null = null;
+let dynamicCopyLabel = '复制绘图 (Ctrl+C)';
+let dynamicPasteLabel = '粘贴绘图 (Ctrl+V)';
+let lastPasteAnchor: { time: number | null; price: number | null; paneId: string | null } | null = null;
+
+function snapContextPrice(price: number): number {
+  const abs = Math.abs(price);
+  if (abs > 0 && abs < 2) return Number(price.toFixed(5));
+  if (abs >= 2 && abs < 50) return Number(price.toFixed(4));
+  return Number(price.toFixed(2));
+}
+
+function resolveAlertContextTarget(ctx: WidgetContext): { symbol: string; display: string; price: number } | null {
+  if (ctx.pointer?.paneKind === 'study') return null;
+  const fullSym = toFullTvSymbol(ctx.symbol || '');
+  const display = fullSym.includes(':') ? fullSym.split(':', 2)[1] : fullSym;
+  if (!display) return null;
+
+  const rawPrice =
+    ctx.pointer?.price != null && Number.isFinite(ctx.pointer.price)
+      ? ctx.pointer.price
+      : tvPriceBus.getLatestPrice(fullSym);
+  if (rawPrice == null || !Number.isFinite(rawPrice) || rawPrice <= 0) {
+    return null;
+  }
+  return {
+    symbol: fullSym,
+    display,
+    price: snapContextPrice(rawPrice),
+  };
+}
+
+function buildFootprintRows(
+  open: number,
+  high: number,
+  low: number,
+  close: number,
+  volume: number,
+  time: number,
+  rowCount: number
+) {
+  const span = Math.max(high - low, 1e-8);
+  const step = span / rowCount;
+  const isUp = close >= open;
+  const rows: { price: number; bid: number; ask: number }[] = [];
+  let maxVol = 0;
+  let pocIdx = 0;
+
+  const hash = (idx: number) => {
+    const x = Math.sin(time * 0.00013 + idx * 12.9898) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  for (let i = 0; i < rowCount; i++) {
+    const price = low + step * (i + 0.5);
+    const norm = (i + 0.5) / rowCount;
+    const center = isUp ? 0.62 : 0.38;
+    const bell = Math.exp(-Math.pow((norm - center) * 2.3, 2));
+    const totalRowVol = Math.max(
+      0.01,
+      (volume / rowCount) * (0.4 + 1.3 * bell) * (0.65 + 0.7 * hash(i))
+    );
+    const askRatio = isUp ? 0.45 + 0.4 * hash(i + 31) : 0.15 + 0.4 * hash(i + 31);
+    const ask = totalRowVol * askRatio;
+    const bid = totalRowVol - ask;
+    if (totalRowVol > maxVol) {
+      maxVol = totalRowVol;
+      pocIdx = i;
+    }
+    rows.push({ price, bid, ask });
+  }
+
+  return { rows, maxVol, pocIdx };
+}
+
+export function registerOrderflowPlugins() {
+  if (registered) return;
+  registered = true;
+
+  // 1. Footprint Chart Type
+  registerChartType({
+    id: 'footprint',
+    label: '足迹图 (Footprint)',
+    basePainting: 'none',
+    supports: (facts) => facts.ohlc !== false,
+    settings: {
+      title: '足迹图 (Footprint)',
+      placement: 'after-symbol',
+      rows: [
+        {
+          kind: 'number',
+          key: 'rowsPerBar',
+          label: '每根K线档位数',
+          defval: 14,
+          min: 6,
+          max: 32,
+          step: 1,
+        },
+        {
+          kind: 'toggle',
+          key: 'showPoc',
+          label: '显示 POC 控制点圆点',
+          defval: true,
+        },
+        {
+          kind: 'toggle',
+          key: 'showDeltaBg',
+          label: '显示买卖失衡底色',
+          defval: true,
+        },
+      ],
+    },
+  });
+
+  registerRendererLayer({
+    id: 'footprint',
+    placement: 'above-data',
+    create: () => {
+      let canvas: HTMLCanvasElement | null = null;
+      return {
+        mount(el) {
+          canvas = el;
+        },
+        render({ bars, coords, scale, bounds, priceStyle, settings }) {
+          if (!canvas) return;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+
+          const dpr = coords.dpr || window.devicePixelRatio || 1;
+          const plotWidth = canvas.width / dpr;
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          if (priceStyle !== 'footprint' || bars.length === 0) {
+            ctx.restore();
+            return;
+          }
+
+          ctx.scale(dpr, dpr);
+          ctx.beginPath();
+          ctx.rect(0, bounds.top, plotWidth, bounds.height);
+          ctx.clip();
+
+          const isDark = document.documentElement.getAttribute('data-of-theme') !== 'light';
+          const upColor = isDark ? '#089981' : '#067765';
+          const downColor = isDark ? '#f23645' : '#c22b37';
+          const cellBg = isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.05)';
+          const rowsPerBar = Number(settings?.rowsPerBar ?? 14);
+          const showPoc = settings?.showPoc !== false;
+          const showDeltaBg = settings?.showDeltaBg !== false;
+
+          const firstX = coords.logicalToX(0);
+          const secondX = bars.length > 1 ? coords.logicalToX(1) : firstX + 24;
+          const barPitch = Math.max(4, Math.abs(secondX - firstX));
+          const boxWidth = Math.max(6, Math.min(86, barPitch * 0.84));
+
+          for (let i = 0; i < bars.length; i++) {
+            const bar = bars[i];
+            const cx = coords.logicalToX(i);
+            if (cx + boxWidth < 0 || cx - boxWidth > plotWidth) continue;
+
+            const yHigh = coords.priceToY(bar.high, scale, bounds);
+            const yLow = coords.priceToY(bar.low, scale, bounds);
+            const yOpen = coords.priceToY(bar.open, scale, bounds);
+            const yClose = coords.priceToY(bar.close, scale, bounds);
+            const isUp = bar.close >= bar.open;
+            const stemColor = isUp ? upColor : downColor;
+
+            const leftX = cx - boxWidth * 0.45;
+
+            if (showDeltaBg) {
+              ctx.fillStyle = cellBg;
+              ctx.fillRect(leftX + 3, yHigh, boxWidth - 3, Math.max(2, yLow - yHigh));
+            }
+
+            const { rows, maxVol, pocIdx } = buildFootprintRows(
+              bar.open,
+              bar.high,
+              bar.low,
+              bar.close,
+              bar.volume || 100,
+              bar.time,
+              rowsPerBar
+            );
+
+            const totalPx = Math.max(4, yLow - yHigh);
+            const rowH = Math.max(1.5, totalPx / rows.length);
+
+            for (let r = 0; r < rows.length; r++) {
+              const row = rows[r];
+              const rowY = coords.priceToY(row.price, scale, bounds) - rowH * 0.5;
+              const tot = row.bid + row.ask;
+              const ratio = maxVol > 0 ? tot / maxVol : 0;
+              const fillW = Math.max(2, (boxWidth - 6) * ratio);
+              const isBuyDom = row.ask >= row.bid;
+
+              ctx.fillStyle = isBuyDom
+                ? isDark
+                  ? 'rgba(8, 153, 129, 0.72)'
+                  : 'rgba(6, 119, 101, 0.7)'
+                : isDark
+                  ? 'rgba(242, 54, 69, 0.72)'
+                  : 'rgba(194, 43, 55, 0.68)';
+
+              ctx.fillRect(leftX + 4, rowY, fillW, Math.max(1, rowH - 1));
+
+              if (showPoc && r === pocIdx && boxWidth >= 14) {
+                const pocX = leftX + boxWidth * 0.52;
+                const pocY = rowY + rowH * 0.5;
+                ctx.beginPath();
+                ctx.arc(pocX, pocY, Math.min(3.5, Math.max(2, rowH * 0.38)), 0, Math.PI * 2);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.lineWidth = 1.4;
+                ctx.strokeStyle = '#2962ff';
+                ctx.stroke();
+              }
+            }
+
+            ctx.strokeStyle = stemColor;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(leftX, yHigh);
+            ctx.lineTo(leftX, yLow);
+            ctx.stroke();
+
+            ctx.fillStyle = stemColor;
+            const bodyTop = Math.min(yOpen, yClose);
+            const bodyH = Math.max(2, Math.abs(yClose - yOpen));
+            ctx.fillRect(leftX - 1.5, bodyTop, 3, bodyH);
+          }
+
+          ctx.restore();
+        },
+        destroy() {
+          canvas = null;
+        },
+      };
+    },
+  });
+
+  // 2. Volume Profile Chart Type
+  registerChartType({
+    id: 'volume-profile',
+    label: '成交量分布 (Volume Profile)',
+    basePainting: 'candles',
+    supports: (facts) => facts.ohlc !== false,
+  });
+
+  registerRendererLayer({
+    id: 'volume-profile',
+    placement: 'below-data',
+    create: () => {
+      let canvas: HTMLCanvasElement | null = null;
+      return {
+        mount(el) {
+          canvas = el;
+        },
+        render({ bars, coords, scale, bounds, priceStyle }) {
+          if (!canvas) return;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+
+          const dpr = coords.dpr || window.devicePixelRatio || 1;
+          const plotWidth = canvas.width / dpr;
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          if (priceStyle !== 'volume-profile' || bars.length === 0) {
+            ctx.restore();
+            return;
+          }
+
+          ctx.scale(dpr, dpr);
+          ctx.beginPath();
+          ctx.rect(0, bounds.top, plotWidth, bounds.height);
+          ctx.clip();
+
+          let minP = Infinity;
+          let maxP = -Infinity;
+          const visBars = [];
+          for (let i = 0; i < bars.length; i++) {
+            const x = coords.logicalToX(i);
+            if (x >= 0 && x <= plotWidth) {
+              visBars.push(bars[i]);
+              if (bars[i].low < minP) minP = bars[i].low;
+              if (bars[i].high > maxP) maxP = bars[i].high;
+            }
+          }
+
+          if (visBars.length === 0 || !Number.isFinite(minP) || maxP <= minP) {
+            ctx.restore();
+            return;
+          }
+
+          const bins = 40;
+          const binStep = (maxP - minP) / bins;
+          const buyBins = new Float64Array(bins);
+          const sellBins = new Float64Array(bins);
+
+          for (const b of visBars) {
+            const loIdx = Math.max(0, Math.floor((b.low - minP) / binStep));
+            const hiIdx = Math.min(bins - 1, Math.floor((b.high - minP) / binStep));
+            const count = Math.max(1, hiIdx - loIdx + 1);
+            const perBin = (b.volume || 100) / count;
+            const isUp = b.close >= b.open;
+            for (let k = loIdx; k <= hiIdx; k++) {
+              if (isUp) buyBins[k] += perBin;
+              else sellBins[k] += perBin;
+            }
+          }
+
+          let maxBin = 0;
+          let pocBin = 0;
+          for (let k = 0; k < bins; k++) {
+            const t = buyBins[k] + sellBins[k];
+            if (t > maxBin) {
+              maxBin = t;
+              pocBin = k;
+            }
+          }
+
+          const maxBarW = Math.min(220, plotWidth * 0.25);
+          const rightEdge = plotWidth;
+          const isDark = document.documentElement.getAttribute('data-of-theme') !== 'light';
+
+          for (let k = 0; k < bins; k++) {
+            const pLo = minP + k * binStep;
+            const pHi = pLo + binStep;
+            const y1 = coords.priceToY(pHi, scale, bounds);
+            const y2 = coords.priceToY(pLo, scale, bounds);
+            const h = Math.max(1.5, y2 - y1 - 1);
+
+            const total = buyBins[k] + sellBins[k];
+            const wTotal = maxBin > 0 ? (total / maxBin) * maxBarW : 0;
+            const wBuy = total > 0 ? (buyBins[k] / total) * wTotal : 0;
+            const wSell = wTotal - wBuy;
+
+            ctx.fillStyle = isDark ? 'rgba(8, 153, 129, 0.35)' : 'rgba(6, 119, 101, 0.3)';
+            ctx.fillRect(rightEdge - wTotal, y1, wBuy, h);
+
+            ctx.fillStyle = isDark ? 'rgba(242, 54, 69, 0.35)' : 'rgba(194, 43, 55, 0.3)';
+            ctx.fillRect(rightEdge - wSell, y1, wSell, h);
+
+            if (k === pocBin) {
+              const pocY = (y1 + y2) * 0.5;
+              ctx.strokeStyle = '#facc15';
+              ctx.lineWidth = 1.2;
+              ctx.setLineDash([4, 4]);
+              ctx.beginPath();
+              ctx.moveTo(0, pocY);
+              ctx.lineTo(rightEdge, pocY);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+          }
+
+          ctx.restore();
+        },
+        destroy() {
+          canvas = null;
+        },
+      };
+    },
+  });
+
+  // 3. Replay simulated trades overlay + TradingView-style topbar Replay toggle
+  registerReplayOverlayLayer();
+  registerJumpHighlightLayer();
+
+  registerWidgetAction({
+    id: 'dm-bar-replay',
+    target: 'topbar',
+    align: 'left',
+    icon: 'replay',
+    order: 50,
+    label: '回放',
+    run: () => {
+      window.dispatchEvent(new CustomEvent('dm:toggle-replay'));
+    },
+  });
+
+  // 4. TradingView-style Settings gear in Vela topbar
+  registerWidgetAction({
+    id: 'dm-chart-settings',
+    target: 'topbar',
+    align: 'right',
+    icon: 'gear',
+    iconOnly: true,
+    order: -10,
+    label: '图表设置',
+    run: (ctx) => {
+      ctx.chart?.renderer?.openSettings?.();
+    },
+  });
+
+  // 4.5. One-click Clear Current Symbol Drawings button in Vela topbar
+  registerWidgetAction({
+    id: 'dm-clear-drawings',
+    target: 'topbar',
+    align: 'right',
+    icon: 'trash',
+    iconOnly: true,
+    order: -15,
+    label: '清除当前标的绘图',
+    run: () => {
+      window.dispatchEvent(new CustomEvent('dm:clear-active-drawings'));
+    },
+  });
+
+  // 5. Right-click chart context menu action: "以 {price} 在 {symbol} 上添加警报...   Alt + A"
+  registerIcon(
+    'alarm-plus',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 13a4.75 4.75 0 1 1 4.2-6.95"/><path d="M4.1 2.9 2.5 4.4"/><path d="M10.9 2.9 12.5 4.4"/><path d="M7.5 6v2.5l1.5.9"/><path d="M12.25 10v4"/><path d="M10.25 12h4"/></svg>'
+  );
+
+  registerWidgetAction({
+    id: 'dm-add-alert-at-price',
+    target: 'context:body',
+    icon: 'alarm-plus',
+    order: -100,
+    get label() {
+      return dynamicAlertLabel;
+    },
+    when: (ctx) => {
+      const resolved = resolveAlertContextTarget(ctx);
+      if (!resolved) return false;
+      lastMenuTarget = { symbol: resolved.symbol, price: resolved.price };
+      dynamicAlertLabel = `以 ${formatAlertPrice(resolved.price)} 在 ${resolved.display} 上添加警报...`;
+      return true;
+    },
+    run: (ctx) => {
+      const resolved = resolveAlertContextTarget(ctx) ?? lastMenuTarget;
+      if (!resolved) return;
+      window.dispatchEvent(
+        new CustomEvent('dm:create-alert-at-price', {
+          detail: { symbol: resolved.symbol, price: resolved.price },
+        })
+      );
+    },
+  });
+
+  // 6. Go-to historical date/time action (time axis + body context menu)
+  registerIcon(
+    'goto-time',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="11" rx="1.8"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/><circle cx="8" cy="10.2" r="2.2"/><path d="M8 9.2v1l.8.5"/></svg>'
+  );
+
+  registerWidgetAction({
+    id: 'dm-goto-time-axis',
+    target: 'context:time-axis',
+    icon: 'goto-time',
+    order: -50,
+    label: '跳转至指定时间... (Alt+G)',
+    run: () => {
+      window.dispatchEvent(new CustomEvent('dm:open-goto-time'));
+    },
+  });
+
+  registerWidgetAction({
+    id: 'dm-goto-time-body',
+    target: 'context:body',
+    icon: 'goto-time',
+    order: -90,
+    label: '跳转至历史时间... (Alt+G)',
+    run: () => {
+      window.dispatchEvent(new CustomEvent('dm:open-goto-time'));
+    },
+  });
+
+  // 7. Drawing Copy / Paste (floating toolbar, context:body, and shared clipboard)
+  registerIcon(
+    'dm-copy-doc',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.2"/><path d="M10.5 5.5V3.2A1.2 1.2 0 0 0 9.3 2H3.2A1.2 1.2 0 0 0 2 3.2v6.1a1.2 1.2 0 0 0 1.2 1.2h2.3"/></svg>'
+  );
+  registerIcon(
+    'dm-paste-doc',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3H3.8A1.3 1.3 0 0 0 2.5 4.3v8.4A1.3 1.3 0 0 0 3.8 14h8.4a1.3 1.3 0 0 0 1.3-1.3V4.3A1.3 1.3 0 0 0 12.2 3h-1.7"/><rect x="5.5" y="1.8" width="5" height="2.4" rx="0.8"/><path d="M8 6.5v4.6M5.9 9.1 8 11.2l2.1-2.1"/></svg>'
+  );
+
+  registerDrawingAction({
+    id: 'dm-copy-drawing',
+    icon: 'dm-copy-doc',
+    order: -10,
+    surfaces: ['toolbar', 'settings'],
+    label: '复制绘图 (Ctrl+C)',
+    run: (_ctx, drawing) => {
+      window.dispatchEvent(
+        new CustomEvent('dm:copy-drawing', { detail: { drawings: [drawing] } })
+      );
+    },
+  });
+
+  const resolveContextCopyDrawings = (ctx: WidgetContext): SerializedDrawingDoc[] => {
+    const chart = ctx.chart;
+    if (!chart?.drawings) return [];
+    const rendererAny = chart.renderer as unknown as {
+      renderer?: { userDrawings?: { hoveredId?: string | null } };
+      userDrawings?: { hoveredId?: string | null };
+    };
+    const ctrlAny = (
+      chart.drawings as unknown as {
+        ctrl?: {
+          selectedIds?: Set<string> | string[];
+          port?: { hoveredId?: string | null } | null;
+        };
+      }
+    ).ctrl;
+    const rawSel = ctrlAny?.selectedIds;
+    const selectedIds = rawSel ? (Array.isArray(rawSel) ? rawSel : Array.from(rawSel)) : [];
+    const hoveredId =
+      ctrlAny?.port?.hoveredId ??
+      rendererAny?.renderer?.userDrawings?.hoveredId ??
+      rendererAny?.userDrawings?.hoveredId ??
+      null;
+    const all = chart.drawings.all();
+
+    if (hoveredId) {
+      if (selectedIds.includes(hoveredId) && selectedIds.length > 1) {
+        const set = new Set(selectedIds);
+        return all.filter((d) => set.has(d.id));
+      }
+      const hovered = all.find((d) => d.id === hoveredId);
+      if (hovered) return [hovered];
+    }
+    if (selectedIds.length > 0) {
+      const set = new Set(selectedIds);
+      return all.filter((d) => set.has(d.id));
+    }
+    return [];
+  };
+
+  registerWidgetAction({
+    id: 'dm-copy-context-drawing',
+    target: 'context:body',
+    icon: 'dm-copy-doc',
+    order: -85,
+    get label() {
+      return dynamicCopyLabel;
+    },
+    when: (ctx) => {
+      const targets = resolveContextCopyDrawings(ctx);
+      if (targets.length === 0) return false;
+      dynamicCopyLabel =
+        targets.length > 1
+          ? `复制 ${targets.length} 个绘图 (Ctrl+C)`
+          : '复制绘图 (Ctrl+C)';
+      return true;
+    },
+    run: (ctx) => {
+      const targets = resolveContextCopyDrawings(ctx);
+      if (targets.length === 0) return;
+      window.dispatchEvent(
+        new CustomEvent('dm:copy-drawing', { detail: { drawings: targets } })
+      );
+    },
+  });
+
+  registerWidgetAction({
+    id: 'dm-paste-drawings',
+    target: 'context:body',
+    icon: 'dm-paste-doc',
+    order: -80,
+    get label() {
+      return dynamicPasteLabel;
+    },
+    when: (ctx) => {
+      const entry = getDrawingClipboard();
+      if (!entry || entry.drawings.length === 0) return false;
+      lastPasteAnchor = ctx.pointer
+        ? {
+            time: ctx.pointer.time ?? null,
+            price: ctx.pointer.price ?? null,
+            paneId: ctx.pointer.paneId ?? null,
+          }
+        : null;
+      dynamicPasteLabel =
+        entry.drawings.length > 1
+          ? `粘贴 ${entry.drawings.length} 个绘图 (Ctrl+V)`
+          : '粘贴绘图 (Ctrl+V)';
+      return true;
+    },
+    run: (ctx) => {
+      const anchor =
+        ctx.pointer && (ctx.pointer.time != null || ctx.pointer.price != null)
+          ? {
+              time: ctx.pointer.time ?? null,
+              price: ctx.pointer.price ?? null,
+              paneId: ctx.pointer.paneId ?? null,
+            }
+          : lastPasteAnchor;
+      window.dispatchEvent(
+        new CustomEvent('dm:paste-drawings', { detail: { anchor } })
+      );
+    },
+  });
+
+  // 7.5. Export Chart Data (CSV) topbar action (next to screenshot)
+  registerIcon(
+    'dm-export-csv',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H4.2A1.2 1.2 0 0 0 3 3.2v9.6A1.2 1.2 0 0 0 4.2 14h7.6a1.2 1.2 0 0 0 1.2-1.2V5.5Z"/><path d="M9.5 2v3.5H13"/><path d="M8 7.5v4"/><path d="M6.3 9.9 8 11.6l1.7-1.7"/></svg>'
+  );
+
+  registerWidgetAction({
+    id: 'dm-export-csv',
+    target: 'topbar',
+    align: 'right',
+    icon: 'dm-export-csv',
+    iconOnly: true,
+    order: -5,
+    label: '导出图表数据 (CSV)',
+    run: () => {
+      window.dispatchEvent(new CustomEvent('dm:open-export-csv'));
+    },
+  });
+
+  // 8. Override built-in topbar screenshot slot -> copy PNG to clipboard (Shift+click downloads PNG)
+  registerWidgetAction({
+    id: 'screenshot',
+    target: 'topbar',
+    align: 'right',
+    icon: 'camera',
+    iconOnly: true,
+    label: '复制截图到剪贴板 (Shift+点击下载)',
+    run: () => {
+      window.dispatchEvent(
+        new CustomEvent('dm:copy-screenshot', {
+          detail: { forceDownload: isShiftHeld() },
+        })
+      );
+    },
+  });
+}
