@@ -72,7 +72,7 @@ export function registerJumpHighlightLayer(): void {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
         const cellEl = canvas.closest('.vela-cell');
-        const cellId = cellEl?.getAttribute('data-dm-cell-id') || '';
+        const cellId = cellEl?.getAttribute('data-gz-cell-id') || '';
         let target: JumpHighlightTarget | undefined;
 
         if (cellId) {

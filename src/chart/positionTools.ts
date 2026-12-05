@@ -48,7 +48,7 @@ const patchedPositionProtos = new WeakSet<object>();
 const patchedPainterProtos = new WeakSet<object>();
 const patchedLayerProtos = new WeakSet<object>();
 const patchedPopupProtos = new WeakSet<object>();
-const POPUP_POS_STORAGE_KEY = 'dmcharts-dpop-pos-v1';
+const POPUP_POS_STORAGE_KEY = 'gzchart-dpop-pos-v1';
 let currentPositionSymbol = '';
 
 interface SavedPopupPos {
@@ -193,8 +193,8 @@ interface PositionInstanceLike {
   showStopLabel?: boolean;
   showPrices?: boolean;
   text?: { size?: string; color?: string };
-  _dmLockedDir?: 'long' | 'short';
-  _dmSymbol?: string;
+  _gzLockedDir?: 'long' | 'short';
+  _gzSymbol?: string;
   resolved?: () => PositionAnchor[] | null;
   handlePoints?: (proj: PositionProjectorLike) => Array<[number, number]>;
   dragHandle?: (index: number, pt: PositionAnchor) => void;
@@ -261,13 +261,13 @@ export function installPositionDirectionLock(
   if (inst.type && inst.type !== 'position') return;
 
   if (symbol) {
-    inst._dmSymbol = symbol;
+    inst._gzSymbol = symbol;
   }
 
   if (explicitDir) {
-    inst._dmLockedDir = explicitDir;
-  } else if (!inst._dmLockedDir && inst.anchors && inst.anchors.length >= 3) {
-    inst._dmLockedDir =
+    inst._gzLockedDir = explicitDir;
+  } else if (!inst._gzLockedDir && inst.anchors && inst.anchors.length >= 3) {
+    inst._gzLockedDir =
       inst.anchors[2].price >= inst.anchors[0].price ? 'long' : 'short';
   }
 
@@ -343,10 +343,10 @@ export function installPositionDirectionLock(
     const stop = anchors[1];
     const target = anchors[2];
 
-    if (!this._dmLockedDir) {
-      this._dmLockedDir = target.price >= entry.price ? 'long' : 'short';
+    if (!this._gzLockedDir) {
+      this._gzLockedDir = target.price >= entry.price ? 'long' : 'short';
     }
-    const dir = this._dmLockedDir;
+    const dir = this._gzLockedDir;
     const eps = Math.max(Math.abs(entry.price) * 1e-6, 1e-8);
 
     if (dir === 'long') {
@@ -394,7 +394,7 @@ export function installPositionDirectionLock(
       ...dirDesc,
       set(this: PositionInstanceLike, v: 'long' | 'short') {
         if (v === 'long' || v === 'short') {
-          this._dmLockedDir = v;
+          this._gzLockedDir = v;
         }
         origSet.call(this, v);
       },
@@ -413,7 +413,7 @@ export function installPositionDirectionLock(
   proto.targetLabel = function patchedTargetLabel(this: PositionInstanceLike) {
     const p = this.prices?.();
     if (!p) return '';
-    const sym = this._dmSymbol || currentPositionSymbol;
+    const sym = this._gzSymbol || currentPositionSymbol;
     const dist = formatPointDistance(Math.abs(p.target - p.entry), p.entry, sym);
     const pct = (this.rewardPct?.() ?? 0).toFixed(2);
     if (this.showPrices) {
@@ -425,7 +425,7 @@ export function installPositionDirectionLock(
   proto.stopLabel = function patchedStopLabel(this: PositionInstanceLike) {
     const p = this.prices?.();
     if (!p) return '';
-    const sym = this._dmSymbol || currentPositionSymbol;
+    const sym = this._gzSymbol || currentPositionSymbol;
     const dist = formatPointDistance(Math.abs(p.entry - p.stop), p.entry, sym);
     const pct = (this.riskPct?.() ?? 0).toFixed(2);
     if (this.showPrices) {
@@ -466,7 +466,7 @@ interface DrawingPopupProtoLike {
   el?: HTMLElement | null;
   host?: HTMLElement;
   current?: { drawing?: { type?: string }; anchor?: DrawingPopupAnchor | null } | null;
-  _dmIsPosition?: boolean;
+  _gzIsPosition?: boolean;
   open?: (drawings: unknown[], anchor: DrawingPopupAnchor | null, ...rest: unknown[]) => unknown;
   position?: (anchor: DrawingPopupAnchor | null) => void;
   dragHandle?: () => HTMLButtonElement;
@@ -576,7 +576,7 @@ function installDrawingPopupMemoryPatch(port: DrawingPortLike | undefined): void
     anchor: DrawingPopupAnchor | null,
     ...rest: unknown[]
   ) {
-    this._dmIsPosition =
+    this._gzIsPosition =
       Array.isArray(drawings) &&
       drawings.some((d) =>
         Boolean(d && typeof d === 'object' && (d as { type?: string }).type === 'position')
@@ -608,7 +608,7 @@ function installDrawingPopupMemoryPatch(port: DrawingPortLike | undefined): void
       return;
     }
 
-    if (this._dmIsPosition && anchor) {
+    if (this._gzIsPosition && anchor) {
       const gap = 10;
       const left = anchor.x + anchor.w / 2 - w / 2;
       // Default below position box so top P&L/size labels stay completely unobstructed

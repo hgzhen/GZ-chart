@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SESSION_COOKIE_NAME = 'dm_session';
+const SESSION_COOKIE_NAME = 'gz_session';
+const LEGACY_SESSION_COOKIE_NAME = 'dm_session';
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_ATTEMPTS = 15;
@@ -25,8 +26,9 @@ const authRateMap = new Map(); // ip -> number[]
 let cachedSessionSecret = null;
 
 export function getDataDir() {
-  const dir = process.env.DMCHARTS_DATA_DIR
-    ? path.resolve(process.env.DMCHARTS_DATA_DIR)
+  const envDir = process.env.GZCHART_DATA_DIR || process.env.DMCHARTS_DATA_DIR;
+  const dir = envDir
+    ? path.resolve(envDir)
     : path.resolve(__dirname, '.data');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
@@ -172,7 +174,7 @@ export function parseCookies(req) {
 
 export function getSessionUser(req) {
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE_NAME];
+  const token = cookies[SESSION_COOKIE_NAME] || cookies[LEGACY_SESSION_COOKIE_NAME];
   const user = verifySessionToken(token);
   if (!user) return null;
   const userFile = path.join(getUsersDir(), `${user.id}.json`);
@@ -181,7 +183,8 @@ export function getSessionUser(req) {
 }
 
 export function hasCsrfHeader(req) {
-  return String(req.headers['x-dm-requested-with'] || '') === '1';
+  const headerVal = req.headers['x-gz-requested-with'] || req.headers['x-dm-requested-with'] || '';
+  return String(headerVal) === '1';
 }
 
 function isHttpsRequest(req) {
@@ -189,9 +192,9 @@ function isHttpsRequest(req) {
   return xfProto === 'https' || Boolean(req.socket?.encrypted);
 }
 
-function buildSessionCookie(token, maxAgeSec, isSecure) {
+function buildSessionCookie(token, maxAgeSec, isSecure, cookieName = SESSION_COOKIE_NAME) {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${cookieName}=${encodeURIComponent(token)}`,
     'HttpOnly',
     'Path=/',
     'SameSite=Lax',
@@ -259,7 +262,11 @@ export async function handleAuthRoute(req, res, pathname, readJsonBody) {
       sendAuthJson(res, 403, { error: 'Forbidden' });
       return true;
     }
-    const cleared = buildSessionCookie('', 0, isHttpsRequest(req));
+    const isSecure = isHttpsRequest(req);
+    const cleared = [
+      buildSessionCookie('', 0, isSecure, SESSION_COOKIE_NAME),
+      buildSessionCookie('', 0, isSecure, LEGACY_SESSION_COOKIE_NAME),
+    ];
     sendAuthJson(res, 200, { ok: true }, cleared);
     return true;
   }

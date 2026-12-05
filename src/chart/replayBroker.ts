@@ -136,7 +136,7 @@ export interface ReplayBrokerSnapshot {
   lastBarTimeBySymbol: Readonly<Record<string, number>>;
 }
 
-const STORAGE_KEY = 'dmcharts-replay-broker-v1';
+const STORAGE_KEY = 'gzchart-replay-broker-v1';
 
 const DEFAULT_CONFIG: ReplayAccountConfig = {
   initialBalance: 10000,
@@ -1202,7 +1202,7 @@ class ReplayBrokerStore {
 export const replayBroker = new ReplayBrokerStore();
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('dm:cloud-sync-applied', () => {
+  window.addEventListener('gz:cloud-sync-applied', () => {
     replayBroker.reloadFromStorage();
   });
 }

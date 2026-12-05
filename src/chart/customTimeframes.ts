@@ -5,7 +5,7 @@ export const BUILTIN_TIMEFRAMES = ['1', '5', '15', '30', '60', '240', 'D', 'W', 
 
 export type CustomTfUnit = 'min' | 'h' | 'D' | 'W' | 'M';
 
-const STORAGE_KEY = 'dmcharts-custom-timeframes-v1';
+const STORAGE_KEY = 'gzchart-custom-timeframes-v1';
 
 const UNIT_MINUTES: Record<CustomTfUnit, number> = {
   min: 1,
@@ -301,7 +301,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
 
     // Remove previously injected non-item nodes in case enhanceMenuDom is re-called inline
     list
-      .querySelectorAll('.dm-custom-tf-heading, .dm-custom-tf-footer')
+      .querySelectorAll('.gz-custom-tf-heading, .gz-custom-tf-footer')
       .forEach((n) => n.remove());
 
     const customSet = new Set(customList);
@@ -317,17 +317,17 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
       if (!insertedHeading) {
         insertedHeading = true;
         const heading = list.ownerDocument.createElement('li');
-        heading.className = 'dm-custom-tf-heading';
+        heading.className = 'gz-custom-tf-heading';
         heading.setAttribute('role', 'presentation');
         heading.textContent = '自定义周期';
         list.insertBefore(heading, li);
       }
 
-      li.classList.add('dm-custom-tf-row');
-      if (!li.querySelector('.dm-custom-tf-del')) {
+      li.classList.add('gz-custom-tf-row');
+      if (!li.querySelector('.gz-custom-tf-del')) {
         const del = list.ownerDocument.createElement('button');
         del.type = 'button';
-        del.className = 'dm-custom-tf-del';
+        del.className = 'gz-custom-tf-del';
         del.title = '删除自定义周期';
         del.setAttribute('aria-label', `删除自定义周期 ${formatTimeframeShort(id)}`);
         del.textContent = '×';
@@ -346,7 +346,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     // Build bottom "+ 自定义周期" creator footer
     const doc = list.ownerDocument;
     const footer = doc.createElement('li');
-    footer.className = 'dm-custom-tf-footer';
+    footer.className = 'gz-custom-tf-footer';
     footer.setAttribute('role', 'presentation');
 
     for (const evtName of [
@@ -363,17 +363,17 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     }
 
     const title = doc.createElement('div');
-    title.className = 'dm-custom-tf-title';
+    title.className = 'gz-custom-tf-title';
     title.textContent = '+ 自定义周期';
     footer.appendChild(title);
 
     const formRow = doc.createElement('div');
-    formRow.className = 'dm-custom-tf-row-form';
+    formRow.className = 'gz-custom-tf-row-form';
 
     const input = doc.createElement('input');
     input.type = 'text';
     input.inputMode = 'decimal';
-    input.className = 'dm-custom-tf-input';
+    input.className = 'gz-custom-tf-input';
     input.placeholder = '如 3 或 8h';
     input.value = draftInput;
     input.setAttribute('aria-label', '自定义周期数值');
@@ -381,7 +381,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
       draftInput = input.value;
       if (errorText) {
         errorText = '';
-        const errEl = footer.querySelector('.dm-custom-tf-err');
+        const errEl = footer.querySelector('.gz-custom-tf-err');
         if (errEl) errEl.textContent = '';
       }
     });
@@ -395,7 +395,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
 
     const addBtn = doc.createElement('button');
     addBtn.type = 'button';
-    addBtn.className = 'dm-custom-tf-add';
+    addBtn.className = 'gz-custom-tf-add';
     addBtn.textContent = '添加';
     addBtn.addEventListener('click', (e) => {
       e.preventDefault();
@@ -408,20 +408,20 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     footer.appendChild(formRow);
 
     const unitsRow = doc.createElement('div');
-    unitsRow.className = 'dm-custom-tf-units';
+    unitsRow.className = 'gz-custom-tf-units';
     unitsRow.setAttribute('role', 'group');
     unitsRow.setAttribute('aria-label', '自定义周期单位');
 
     for (const u of UNIT_OPTIONS) {
       const btn = doc.createElement('button');
       btn.type = 'button';
-      btn.className = `dm-custom-tf-unit-btn${draftUnit === u.id ? ' active' : ''}`;
+      btn.className = `gz-custom-tf-unit-btn${draftUnit === u.id ? ' active' : ''}`;
       btn.textContent = u.label;
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         draftUnit = u.id;
-        unitsRow.querySelectorAll('.dm-custom-tf-unit-btn').forEach((el) => {
+        unitsRow.querySelectorAll('.gz-custom-tf-unit-btn').forEach((el) => {
           el.classList.remove('active');
         });
         btn.classList.add('active');
@@ -433,7 +433,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
 
     if (errorText) {
       const err = doc.createElement('div');
-      err.className = 'dm-custom-tf-err';
+      err.className = 'gz-custom-tf-err';
       err.textContent = errorText;
       footer.appendChild(err);
     }

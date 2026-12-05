@@ -1,4 +1,4 @@
-/* DM Orderflow 1:1 Design Tokens & Shell Styles */
+/* GZchart Design Tokens & Shell Styles */
 :root,
 html[data-of-theme='dark'] {
   --of-bg: #151619;
@@ -667,7 +667,7 @@ body,
   color: var(--of-text-strong);
 }
 
-/* 2. Quick DM Action Strip / Floating Controls */
+/* 2. Quick GZchart Action Strip / Floating Controls */
 .of-main-body {
   flex: 1;
   min-height: 0;
@@ -2824,8 +2824,8 @@ body,
 }
 
 /* Context menu shortcut hint for "以 {price} 在 {symbol} 上添加警报...   Alt + A" */
-.vela-menu [data-vei-id='action:dm-add-alert-at-price']::after,
-.vela-menu [data-value='action:dm-add-alert-at-price']::after {
+.vela-menu [data-vei-id='action:gz-add-alert-at-price']::after,
+.vela-menu [data-value='action:gz-add-alert-at-price']::after {
   content: 'Alt + A';
   margin-left: 18px;
   font-size: 11px;
@@ -4030,12 +4030,12 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
 }
 
 /* Custom Timeframe Dropdown Extensions */
-.vela-menu:has(.dm-custom-tf-footer) [data-slot~='dropdown-menu-item'] {
+.vela-menu:has(.gz-custom-tf-footer) [data-slot~='dropdown-menu-item'] {
   padding-top: 4px;
   padding-bottom: 4px;
 }
 
-.dm-custom-tf-heading {
+.gz-custom-tf-heading {
   list-style: none;
   margin-top: 3px;
   padding: 4px 10px 2px;
@@ -4046,11 +4046,11 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
   user-select: none;
 }
 
-.dm-custom-tf-row {
+.gz-custom-tf-row {
   position: relative;
 }
 
-.dm-custom-tf-del {
+.gz-custom-tf-del {
   order: 97;
   display: inline-flex;
   align-items: center;
@@ -4069,19 +4069,19 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
   transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
-.dm-custom-tf-row[data-highlighted] .dm-custom-tf-del,
-.dm-custom-tf-row:hover .dm-custom-tf-del,
-.dm-custom-tf-del:focus-visible {
+.gz-custom-tf-row[data-highlighted] .gz-custom-tf-del,
+.gz-custom-tf-row:hover .gz-custom-tf-del,
+.gz-custom-tf-del:focus-visible {
   opacity: 0.85;
 }
 
-.dm-custom-tf-del:hover {
+.gz-custom-tf-del:hover {
   opacity: 1 !important;
   background: rgba(242, 54, 69, 0.16);
   color: #f23645;
 }
 
-.dm-custom-tf-footer {
+.gz-custom-tf-footer {
   list-style: none;
   flex-shrink: 0;
   margin-top: 4px;
@@ -4092,20 +4092,20 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
   gap: 4px;
 }
 
-.dm-custom-tf-title {
+.gz-custom-tf-title {
   font-size: 11px;
   font-weight: 600;
   color: var(--of-text-muted);
   user-select: none;
 }
 
-.dm-custom-tf-row-form {
+.gz-custom-tf-row-form {
   display: flex;
   align-items: center;
   gap: 5px;
 }
 
-.dm-custom-tf-input {
+.gz-custom-tf-input {
   flex: 1;
   min-width: 0;
   height: 26px;
@@ -4118,11 +4118,11 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
   outline: none;
 }
 
-.dm-custom-tf-input:focus {
+.gz-custom-tf-input:focus {
   border-color: var(--of-accent);
 }
 
-.dm-custom-tf-add {
+.gz-custom-tf-add {
   flex: none;
   height: 26px;
   padding: 0 9px;
@@ -4135,17 +4135,17 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
   cursor: pointer;
 }
 
-.dm-custom-tf-add:hover {
+.gz-custom-tf-add:hover {
   filter: brightness(1.08);
 }
 
-.dm-custom-tf-units {
+.gz-custom-tf-units {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 3px;
 }
 
-.dm-custom-tf-unit-btn {
+.gz-custom-tf-unit-btn {
   height: 22px;
   padding: 0;
   border-radius: 4px;
@@ -4157,19 +4157,19 @@ html[data-of-theme='light'] .of-dock-panel--watchlist {
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
-.dm-custom-tf-unit-btn:hover {
+.gz-custom-tf-unit-btn:hover {
   background: var(--of-surface);
   color: var(--of-text-strong);
 }
 
-.dm-custom-tf-unit-btn.active {
+.gz-custom-tf-unit-btn.active {
   background: rgba(41, 98, 255, 0.18);
   border-color: var(--of-accent);
   color: var(--of-text-strong);
   font-weight: 600;
 }
 
-.dm-custom-tf-err {
+.gz-custom-tf-err {
   font-size: 11px;
   color: #f87171;
   line-height: 1.3;

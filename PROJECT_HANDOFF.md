@@ -1,4 +1,4 @@
-# DM Orderflow Charts (`dmcharts-local`) — 项目现状与 VPS 部署交接文档
+# GZchart (`gzchart-local`) — 项目现状与 VPS 部署交接文档
 
 > 最后更新：2026-11-29（UTC+8） · 本地工作区：`e:\Work\agy` · 线上前端包：`index-CA27uQX0.js`
 
@@ -46,12 +46,12 @@
 ## 3. VPS 运行环境与红线约束
 
 - **主机**：`ssh -o BatchMode=yes myvps`（`95.135.208.37`，Debian，约 `929 MiB` RAM + `1 GB` Swap）。
-- **宿主机目录**：`/opt/dmcharts`（运行时配置位于 `/opt/dmcharts/.env`，容器依赖由 `package.runtime.json` + `Dockerfile.prebuilt` 构建）。
+- **宿主机目录**：`/opt/dmcharts`（历史运维路径保持不变以兼容同机 `/opt/liver3d_cleanup.sh`；运行时配置位于 `/opt/dmcharts/.env`，容器依赖由 `package.runtime.json` + `Dockerfile.prebuilt` 构建）。
 
 ### 操作红线（每次上线前必看）
 1. **严禁触碰 VPN 服务**：宿主机 `sb.service`（`sing-box`，PID `1043`）占用 **TCP `80`** 及 UDP 代理端口。**严禁**停止、重启或修改 `sb.service`，**严禁**让 Caddy/容器占用宿主机 `80` 端口或 UDP `443`。
 2. **严禁在 VPS 上编译前端**：VPS 内存较小，务必在本地 Windows 跑完 `npm run build` 后上传 `dist/`。
-3. **严禁覆盖/删改宿主机持久目录与密钥**：严禁修改、删除或打印 `/opt/dmcharts/.env`（保持 `chmod 600`）；严禁删除 `/opt/dmcharts/cache` 与 `/opt/dmcharts/caddy`；**严禁将本地 `server/.cache` 上传到 VPS**。
+3. **严禁覆盖/删改宿主机持久目录与密钥**：严禁修改、删除或打印 `/opt/dmcharts/.env`（保持 `chmod 600`）；严禁删除 `/opt/dmcharts/cache`、`/opt/dmcharts/data` 与 `/opt/dmcharts/caddy`；**严禁将本地 `server/.cache` 与 `server/.data` 上传到 VPS**。
 4. **保持同网段只重建 `dmcharts`**：容器 `dmcharts`（内存限制 `256m`，端口 `8080:8080`）必须连接 `--network dmcharts-net`，`dmcharts-caddy`（内存限制 `128m`，仅映射 `443:443/tcp`）无需重建即可继续反代 `dmcharts:8080`。
 
 ---
@@ -70,13 +70,13 @@
    ```powershell
    ssh -o BatchMode=yes myvps "rm -rf /opt/dmcharts/dist /opt/dmcharts/server && mkdir -p /opt/dmcharts/dist /opt/dmcharts/server /opt/dmcharts/cache"
    scp -o BatchMode=yes -r "e:\Work\agy\dist" "myvps:/opt/dmcharts/"
-   scp -o BatchMode=yes "e:\Work\agy\server\index.mjs" "e:\Work\agy\server\binance.mjs" "e:\Work\agy\server\ctrader.mjs" "myvps:/opt/dmcharts/server/"
+   scp -o BatchMode=yes "e:\Work\agy\server\index.mjs" "e:\Work\agy\server\binance.mjs" "e:\Work\agy\server\ctrader.mjs" "e:\Work\agy\server\auth.mjs" "e:\Work\agy\server\syncStore.mjs" "myvps:/opt/dmcharts/server/"
    scp -o BatchMode=yes "e:\Work\agy\Dockerfile.prebuilt" "myvps:/opt/dmcharts/Dockerfile"
    scp -o BatchMode=yes "e:\Work\agy\package.runtime.json" "myvps:/opt/dmcharts/package.runtime.json"
    ```
 4. **VPS 重建并重启 `dmcharts` 容器**：
    ```powershell
-   ssh -o BatchMode=yes myvps "chmod -R go-w,a+rX /opt/dmcharts/dist /opt/dmcharts/server && docker build -t dmcharts-local:latest /opt/dmcharts && (docker rm -f dmcharts || true) && docker run -d --name dmcharts --restart unless-stopped --memory=256m --network dmcharts-net -p 8080:8080 -v /opt/dmcharts/.env:/app/.env -v /opt/dmcharts/cache:/app/server/.cache dmcharts-local:latest"
+   ssh -o BatchMode=yes myvps "chmod -R go-w,a+rX /opt/dmcharts/dist /opt/dmcharts/server && mkdir -p /opt/dmcharts/data && docker build -t dmcharts-local:latest /opt/dmcharts && (docker rm -f dmcharts || true) && docker run -d --name dmcharts --restart unless-stopped --memory=256m --network dmcharts-net -p 8080:8080 -v /opt/dmcharts/.env:/app/.env -v /opt/dmcharts/cache:/app/server/.cache -v /opt/dmcharts/data:/app/server/.data dmcharts-local:latest"
    ```
 5. **上线后核验**：
    ```powershell

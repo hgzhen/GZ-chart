@@ -69,7 +69,7 @@ export const STATUS_LABELS: Record<AlertStatus, string> = {
 };
 
 const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
-const STORAGE_KEY = 'dmcharts-alerts-v1';
+const STORAGE_KEY = 'gzchart-alerts-v1';
 const COOLDOWN_MS = 60_000;
 const MAX_LOGS = 100;
 
@@ -273,7 +273,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === STORAGE_KEY) reloadAlerts();
   });
-  window.addEventListener('dm:cloud-sync-applied', reloadAlerts);
+  window.addEventListener('gz:cloud-sync-applied', reloadAlerts);
 }
 
 export interface CreateAlertInput {
@@ -502,7 +502,7 @@ export function evaluatePriceForAlerts(symbol: string, price: number): void {
       body,
       sound: alert.sound,
       notifyBrowser: alert.notifyBrowser,
-      tag: `dmcharts-alert-${alert.id}`,
+      tag: `gzchart-alert-${alert.id}`,
     });
 
     return {

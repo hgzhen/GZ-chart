@@ -391,20 +391,20 @@ export function registerOrderflowPlugins() {
   registerJumpHighlightLayer();
 
   registerWidgetAction({
-    id: 'dm-bar-replay',
+    id: 'gz-bar-replay',
     target: 'topbar',
     align: 'left',
     icon: 'replay',
     order: 50,
     label: '回放',
     run: () => {
-      window.dispatchEvent(new CustomEvent('dm:toggle-replay'));
+      window.dispatchEvent(new CustomEvent('gz:toggle-replay'));
     },
   });
 
   // 4. TradingView-style Settings gear in Vela topbar
   registerWidgetAction({
-    id: 'dm-chart-settings',
+    id: 'gz-chart-settings',
     target: 'topbar',
     align: 'right',
     icon: 'gear',
@@ -418,7 +418,7 @@ export function registerOrderflowPlugins() {
 
   // 4.5. One-click Clear Current Symbol Drawings button in Vela topbar
   registerWidgetAction({
-    id: 'dm-clear-drawings',
+    id: 'gz-clear-drawings',
     target: 'topbar',
     align: 'right',
     icon: 'trash',
@@ -426,7 +426,7 @@ export function registerOrderflowPlugins() {
     order: -15,
     label: '清除当前标的绘图',
     run: () => {
-      window.dispatchEvent(new CustomEvent('dm:clear-active-drawings'));
+      window.dispatchEvent(new CustomEvent('gz:clear-active-drawings'));
     },
   });
 
@@ -437,7 +437,7 @@ export function registerOrderflowPlugins() {
   );
 
   registerWidgetAction({
-    id: 'dm-add-alert-at-price',
+    id: 'gz-add-alert-at-price',
     target: 'context:body',
     icon: 'alarm-plus',
     order: -100,
@@ -455,7 +455,7 @@ export function registerOrderflowPlugins() {
       const resolved = resolveAlertContextTarget(ctx) ?? lastMenuTarget;
       if (!resolved) return;
       window.dispatchEvent(
-        new CustomEvent('dm:create-alert-at-price', {
+        new CustomEvent('gz:create-alert-at-price', {
           detail: { symbol: resolved.symbol, price: resolved.price },
         })
       );
@@ -469,46 +469,46 @@ export function registerOrderflowPlugins() {
   );
 
   registerWidgetAction({
-    id: 'dm-goto-time-axis',
+    id: 'gz-goto-time-axis',
     target: 'context:time-axis',
     icon: 'goto-time',
     order: -50,
     label: '跳转至指定时间... (Alt+G)',
     run: () => {
-      window.dispatchEvent(new CustomEvent('dm:open-goto-time'));
+      window.dispatchEvent(new CustomEvent('gz:open-goto-time'));
     },
   });
 
   registerWidgetAction({
-    id: 'dm-goto-time-body',
+    id: 'gz-goto-time-body',
     target: 'context:body',
     icon: 'goto-time',
     order: -90,
     label: '跳转至历史时间... (Alt+G)',
     run: () => {
-      window.dispatchEvent(new CustomEvent('dm:open-goto-time'));
+      window.dispatchEvent(new CustomEvent('gz:open-goto-time'));
     },
   });
 
   // 7. Drawing Copy / Paste (floating toolbar, context:body, and shared clipboard)
   registerIcon(
-    'dm-copy-doc',
+    'gz-copy-doc',
     '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.2"/><path d="M10.5 5.5V3.2A1.2 1.2 0 0 0 9.3 2H3.2A1.2 1.2 0 0 0 2 3.2v6.1a1.2 1.2 0 0 0 1.2 1.2h2.3"/></svg>'
   );
   registerIcon(
-    'dm-paste-doc',
+    'gz-paste-doc',
     '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3H3.8A1.3 1.3 0 0 0 2.5 4.3v8.4A1.3 1.3 0 0 0 3.8 14h8.4a1.3 1.3 0 0 0 1.3-1.3V4.3A1.3 1.3 0 0 0 12.2 3h-1.7"/><rect x="5.5" y="1.8" width="5" height="2.4" rx="0.8"/><path d="M8 6.5v4.6M5.9 9.1 8 11.2l2.1-2.1"/></svg>'
   );
 
   registerDrawingAction({
-    id: 'dm-copy-drawing',
-    icon: 'dm-copy-doc',
+    id: 'gz-copy-drawing',
+    icon: 'gz-copy-doc',
     order: -10,
     surfaces: ['toolbar', 'settings'],
     label: '复制绘图 (Ctrl+C)',
     run: (_ctx, drawing) => {
       window.dispatchEvent(
-        new CustomEvent('dm:copy-drawing', { detail: { drawings: [drawing] } })
+        new CustomEvent('gz:copy-drawing', { detail: { drawings: [drawing] } })
       );
     },
   });
@@ -553,9 +553,9 @@ export function registerOrderflowPlugins() {
   };
 
   registerWidgetAction({
-    id: 'dm-copy-context-drawing',
+    id: 'gz-copy-context-drawing',
     target: 'context:body',
-    icon: 'dm-copy-doc',
+    icon: 'gz-copy-doc',
     order: -85,
     get label() {
       return dynamicCopyLabel;
@@ -573,15 +573,15 @@ export function registerOrderflowPlugins() {
       const targets = resolveContextCopyDrawings(ctx);
       if (targets.length === 0) return;
       window.dispatchEvent(
-        new CustomEvent('dm:copy-drawing', { detail: { drawings: targets } })
+        new CustomEvent('gz:copy-drawing', { detail: { drawings: targets } })
       );
     },
   });
 
   registerWidgetAction({
-    id: 'dm-paste-drawings',
+    id: 'gz-paste-drawings',
     target: 'context:body',
-    icon: 'dm-paste-doc',
+    icon: 'gz-paste-doc',
     order: -80,
     get label() {
       return dynamicPasteLabel;
@@ -612,27 +612,27 @@ export function registerOrderflowPlugins() {
             }
           : lastPasteAnchor;
       window.dispatchEvent(
-        new CustomEvent('dm:paste-drawings', { detail: { anchor } })
+        new CustomEvent('gz:paste-drawings', { detail: { anchor } })
       );
     },
   });
 
   // 7.5. Export Chart Data (CSV) topbar action (next to screenshot)
   registerIcon(
-    'dm-export-csv',
+    'gz-export-csv',
     '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H4.2A1.2 1.2 0 0 0 3 3.2v9.6A1.2 1.2 0 0 0 4.2 14h7.6a1.2 1.2 0 0 0 1.2-1.2V5.5Z"/><path d="M9.5 2v3.5H13"/><path d="M8 7.5v4"/><path d="M6.3 9.9 8 11.6l1.7-1.7"/></svg>'
   );
 
   registerWidgetAction({
-    id: 'dm-export-csv',
+    id: 'gz-export-csv',
     target: 'topbar',
     align: 'right',
-    icon: 'dm-export-csv',
+    icon: 'gz-export-csv',
     iconOnly: true,
     order: -5,
     label: '导出图表数据 (CSV)',
     run: () => {
-      window.dispatchEvent(new CustomEvent('dm:open-export-csv'));
+      window.dispatchEvent(new CustomEvent('gz:open-export-csv'));
     },
   });
 
@@ -646,7 +646,7 @@ export function registerOrderflowPlugins() {
     label: '复制截图到剪贴板 (Shift+点击下载)',
     run: () => {
       window.dispatchEvent(
-        new CustomEvent('dm:copy-screenshot', {
+        new CustomEvent('gz:copy-screenshot', {
           detail: { forceDownload: isShiftHeld() },
         })
       );

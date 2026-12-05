@@ -249,7 +249,7 @@ export function VelaHost({
     };
 
     // Expose "Sync Time (Pan & Zoom)" in Vela's built-in Layout Sync menu and default it ON once
-    const vpInitFlag = `dmcharts-vp-sync-init:${persistKey}`;
+    const vpInitFlag = `gzchart-vp-sync-init:${persistKey}`;
     try {
       if (window.localStorage.getItem(vpInitFlag) !== '1') {
         window.localStorage.setItem(vpInitFlag, '1');
@@ -347,7 +347,7 @@ export function VelaHost({
       injectClearDrawingsBtn();
     }
 
-    window.addEventListener('dm:clear-active-drawings', clearActiveSymbolDrawings);
+    window.addEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
 
     const posCtl = wireSplitPositionTools(
       ws,
@@ -614,7 +614,7 @@ export function VelaHost({
       const forceDownload = Boolean(detail?.forceDownload ?? isShiftHeld());
       void copyWorkspaceScreenshot(ws, { forceDownload });
     };
-    window.addEventListener('dm:copy-screenshot', onCopyScreenshot);
+    window.addEventListener('gz:copy-screenshot', onCopyScreenshot);
 
     const timer = window.setInterval(syncActiveInfo, 1500);
     syncActiveInfo();
@@ -623,8 +623,8 @@ export function VelaHost({
     return () => {
       window.clearInterval(timer);
       if (configSaveTimer !== null) window.clearTimeout(configSaveTimer);
-      window.removeEventListener('dm:copy-screenshot', onCopyScreenshot);
-      window.removeEventListener('dm:clear-active-drawings', clearActiveSymbolDrawings);
+      window.removeEventListener('gz:copy-screenshot', onCopyScreenshot);
+      window.removeEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
       disposeCustomTimeframes();
       drawingClipboard.dispose();
       unsubShiftTracker();

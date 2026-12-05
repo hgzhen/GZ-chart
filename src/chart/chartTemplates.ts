@@ -21,8 +21,8 @@ export interface SavedChartStyle {
   templateId?: string;
 }
 
-const USER_TEMPLATES_KEY = 'dmcharts-chart-templates-v1';
-const ACTIVE_STYLE_KEY = 'dmcharts-active-style-v1';
+const USER_TEMPLATES_KEY = 'gzchart-chart-templates-v1';
+const ACTIVE_STYLE_KEY = 'gzchart-active-style-v1';
 
 function buildStyleConfig(bg: string, up: string, down: string): Record<string, unknown> {
   return {
@@ -47,8 +47,8 @@ function buildStyleConfig(bg: string, up: string, down: string): Record<string, 
 
 export const BUILTIN_TEMPLATES: ChartTemplate[] = [
   {
-    id: 'dm-dark',
-    name: 'DM Orderflow Dark',
+    id: 'gz-dark',
+    name: 'GZchart Dark',
     mode: 'dark',
     builtin: true,
     desc: '默认暗黑订单流主题',
@@ -56,8 +56,8 @@ export const BUILTIN_TEMPLATES: ChartTemplate[] = [
     config: buildStyleConfig('#151619', '#089981', '#f23645'),
   },
   {
-    id: 'dm-light',
-    name: 'DM Orderflow Light',
+    id: 'gz-light',
+    name: 'GZchart Light',
     mode: 'light',
     builtin: true,
     desc: '高对比度亮色主题',

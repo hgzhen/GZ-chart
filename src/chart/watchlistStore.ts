@@ -110,8 +110,8 @@ export const DEFAULT_WATCHLIST_GROUPS: WatchlistGroup[] = [
   { id: 'cat-cme', name: 'CME', parentId: null, collapsed: true },
 ];
 
-const LEGACY_STORAGE_KEY = 'dmcharts-watchlist-v1';
-const STORAGE_KEY = 'dmcharts-watchlist-v2';
+const LEGACY_STORAGE_KEY = 'gzchart-watchlist-v1';
+const STORAGE_KEY = 'gzchart-watchlist-v2';
 
 const CATEGORY_LABELS: Record<MarketCategory, string> = {
   crypto: '加密货币',
@@ -400,7 +400,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === STORAGE_KEY) reloadWatchlist();
   });
-  window.addEventListener('dm:cloud-sync-applied', reloadWatchlist);
+  window.addEventListener('gz:cloud-sync-applied', reloadWatchlist);
 }
 
 export function addWatchlistGroup(name: string, parentId?: string | null): WatchlistGroup | null {

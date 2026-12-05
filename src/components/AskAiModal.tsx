@@ -21,7 +21,7 @@ export function AskAiModal({ open, onClose, onCommand }: AskAiModalProps) {
   const [messages, setMessages] = useState<Array<{ role: 'user' | 'ai'; text: string }>>([
     {
       role: 'ai',
-      text: '你好！我是本地 DM 图表助手。你可以直接输入指令控制图表（例如：「足迹图」、「15m」、「ETHUSDT.P」、「四宫格」、「亮色主题」）。',
+      text: '你好！我是本地 GZchart 图表助手。你可以直接输入指令控制图表（例如：「足迹图」、「15m」、「ETHUSDT.P」、「四宫格」、「亮色主题」）。',
     },
   ]);
 

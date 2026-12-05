@@ -443,7 +443,7 @@ export function createHistoricalJumpManager(
   };
 
   const bindCell = (cell: ReturnType<VelaWorkspace['cells']>[number]) => {
-    cell.host.setAttribute('data-dm-cell-id', cell.id);
+    cell.host.setAttribute('data-gz-cell-id', cell.id);
     if (boundCellUnsubs.has(cell.id)) return;
 
     const uViewport = cell.chart.on('viewport:changed', (range) => {

@@ -51,31 +51,97 @@ export interface LocalSyncMeta {
   lastSyncedAt: number;
 }
 
-export const CLOUD_SYNC_APPLIED_EVENT = 'dm:cloud-sync-applied';
-export const WORKSPACE_TABS_KEY = 'dmcharts-workspace-tabs-v1';
-const SYNC_META_KEY = 'dmcharts-sync-meta-v1';
-const PREAPPLY_BACKUP_KEY = 'dmcharts-sync-preapply-backup-v1';
-const AUTO_SYNC_ENABLED_KEY = 'dmcharts-auto-sync-enabled-v1';
+export const CLOUD_SYNC_APPLIED_EVENT = 'gz:cloud-sync-applied';
+export const WORKSPACE_TABS_KEY = 'gzchart-workspace-tabs-v1';
+const SYNC_META_KEY = 'gzchart-sync-meta-v1';
+const PREAPPLY_BACKUP_KEY = 'gzchart-sync-preapply-backup-v1';
+const AUTO_SYNC_ENABLED_KEY = 'gzchart-auto-sync-enabled-v1';
 
 const EXACT_SYNC_KEYS = new Set([
   WORKSPACE_TABS_KEY,
-  'dmcharts-watchlist-v2',
-  'dmcharts-custom-timeframes-v1',
-  'dmcharts-active-style-v1',
-  'dmcharts-chart-templates-v1',
-  'dmcharts-alerts-v1',
-  'dmcharts-replay-broker-v1',
-  'dmcharts-dpop-pos-v1',
+  'gzchart-watchlist-v2',
+  'gzchart-custom-timeframes-v1',
+  'gzchart-active-style-v1',
+  'gzchart-chart-templates-v1',
+  'gzchart-alerts-v1',
+  'gzchart-replay-broker-v1',
+  'gzchart-dpop-pos-v1',
 ]);
 
-const PREFIX_SYNC_KEYS = ['dmcharts-mkt-', 'dmcharts-vp-sync-init:'];
+const PREFIX_SYNC_KEYS = ['gzchart-mkt-', 'gzchart-vp-sync-init:'];
 
 const EXCLUDED_SYNC_KEYS = new Set([
-  'dmcharts-drawing-clipboard-v1',
+  'gzchart-drawing-clipboard-v1',
   SYNC_META_KEY,
   PREAPPLY_BACKUP_KEY,
   AUTO_SYNC_ENABLED_KEY,
 ]);
+
+export function mapLegacyStorageKey(key: string): string {
+  if (key.startsWith('dmcharts-vp-sync-init:dmcharts-mkt-')) {
+    return `gzchart-vp-sync-init:gzchart-mkt-${key.slice('dmcharts-vp-sync-init:dmcharts-mkt-'.length)}`;
+  }
+  if (key.startsWith('dmcharts-vp-sync-init:')) {
+    return `gzchart-vp-sync-init:${mapLegacyStorageKey(key.slice('dmcharts-vp-sync-init:'.length))}`;
+  }
+  if (key.startsWith('dmcharts-')) {
+    return `gzchart-${key.slice('dmcharts-'.length)}`;
+  }
+  return key;
+}
+
+export function migrateLegacyLocalStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const legacyKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('dmcharts-')) {
+        legacyKeys.push(k);
+      }
+    }
+    if (legacyKeys.length === 0) return;
+
+    for (const oldKey of legacyKeys) {
+      const newKey = mapLegacyStorageKey(oldKey);
+      const val = window.localStorage.getItem(oldKey);
+      if (val !== null && window.localStorage.getItem(newKey) === null) {
+        window.localStorage.setItem(newKey, val);
+      }
+      window.localStorage.removeItem(oldKey);
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+if (typeof window !== 'undefined') {
+  migrateLegacyLocalStorage();
+}
+
+export function normalizeCloudStateKeys(state: SyncedStatePayload): SyncedStatePayload {
+  const rawStorage = state.storage || {};
+  const normalizedStorage: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawStorage)) {
+    if (typeof v !== 'string') continue;
+    if (!k.startsWith('dmcharts-')) {
+      normalizedStorage[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(rawStorage)) {
+    if (typeof v !== 'string') continue;
+    if (k.startsWith('dmcharts-')) {
+      const mapped = mapLegacyStorageKey(k);
+      if (!(mapped in normalizedStorage)) {
+        normalizedStorage[mapped] = v;
+      }
+    }
+  }
+  return {
+    ...state,
+    storage: normalizedStorage,
+  };
+}
 
 export function getAutoSyncEnabled(): boolean {
   if (typeof window === 'undefined') return true;
@@ -110,7 +176,7 @@ export function loadPreApplyBackup(): SyncedStatePayload | null {
     ) {
       return null;
     }
-    return parsed;
+    return normalizeCloudStateKeys(parsed);
   } catch {
     return null;
   }
@@ -309,7 +375,7 @@ export function summarizeSyncState(state: SyncedStatePayload | null | undefined)
 
   let watchlistCount = 0;
   try {
-    const wlRaw = storage['dmcharts-watchlist-v2'];
+    const wlRaw = storage['gzchart-watchlist-v2'];
     if (wlRaw) {
       const wl = JSON.parse(wlRaw) as { items?: unknown[] } | unknown[];
       if (Array.isArray(wl)) watchlistCount = wl.length;
@@ -321,7 +387,7 @@ export function summarizeSyncState(state: SyncedStatePayload | null | undefined)
 
   let alertCount = 0;
   try {
-    const alRaw = storage['dmcharts-alerts-v1'];
+    const alRaw = storage['gzchart-alerts-v1'];
     if (alRaw) {
       const al = JSON.parse(alRaw) as unknown[];
       if (Array.isArray(al)) alertCount = al.length;
@@ -332,7 +398,7 @@ export function summarizeSyncState(state: SyncedStatePayload | null | undefined)
 
   let customTfCount = 0;
   try {
-    const tfRaw = storage['dmcharts-custom-timeframes-v1'];
+    const tfRaw = storage['gzchart-custom-timeframes-v1'];
     if (tfRaw) {
       const tfs = JSON.parse(tfRaw) as unknown[];
       if (Array.isArray(tfs)) customTfCount = tfs.length;
@@ -343,7 +409,7 @@ export function summarizeSyncState(state: SyncedStatePayload | null | undefined)
 
   let drawingCount = 0;
   for (const [k, val] of Object.entries(storage)) {
-    if (!k.startsWith('dmcharts-mkt-') || !val) continue;
+    if (!k.startsWith('gzchart-mkt-') || !val) continue;
     try {
       const ws = JSON.parse(val) as { charts?: Array<{ drawings?: unknown[] }> } | null;
       if (Array.isArray(ws?.charts)) {
@@ -363,8 +429,8 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
   const storage = state.storage || {};
   if (Array.isArray(state.tabs) && state.tabs.length > 1) return true;
   if (state.theme === 'light') return true;
-  if (storage['dmcharts-chart-templates-v1']) return true;
-  if (storage['dmcharts-active-style-v1']) return true;
+  if (storage['gzchart-chart-templates-v1']) return true;
+  if (storage['gzchart-active-style-v1']) return true;
 
   const summary = summarizeSyncState(state);
   if (
@@ -377,7 +443,7 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
   }
 
   try {
-    const rbRaw = storage['dmcharts-replay-broker-v1'];
+    const rbRaw = storage['gzchart-replay-broker-v1'];
     if (rbRaw) {
       const rb = JSON.parse(rbRaw) as {
         positions?: unknown[];
@@ -397,7 +463,7 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
   }
 
   for (const [k, val] of Object.entries(storage)) {
-    if (!k.startsWith('dmcharts-mkt-') || !val) continue;
+    if (!k.startsWith('gzchart-mkt-') || !val) continue;
     try {
       const ws = JSON.parse(val) as {
         layout?: string;
@@ -745,13 +811,14 @@ export function applyCloudStateToLocal(
     }
   }
 
-  const incomingStorage = { ...(cloudState.storage || {}) };
+  const normalizedCloudState = normalizeCloudStateKeys(cloudState);
+  const incomingStorage = { ...(normalizedCloudState.storage || {}) };
   let nextTabs =
-    Array.isArray(cloudState.tabs) && cloudState.tabs.length > 0
-      ? cloudState.tabs.map((t) => ({ ...t }))
+    Array.isArray(normalizedCloudState.tabs) && normalizedCloudState.tabs.length > 0
+      ? normalizedCloudState.tabs.map((t) => ({ ...t }))
       : defaultTabs.map((t) => ({ ...t }));
-  const cloudActiveTabId = nextTabs.some((t) => t.id === cloudState.activeTabId)
-    ? cloudState.activeTabId
+  const cloudActiveTabId = nextTabs.some((t) => t.id === normalizedCloudState.activeTabId)
+    ? normalizedCloudState.activeTabId
     : nextTabs[0].id;
 
   const nextActiveTabId =
@@ -759,9 +826,9 @@ export function applyCloudStateToLocal(
       ? prevActiveTabId
       : cloudActiveTabId;
   const activeTabChanged = prevActiveTabId !== nextActiveTabId;
-  const activeWsKey = `dmcharts-mkt-${nextActiveTabId}`;
+  const activeWsKey = `gzchart-mkt-${nextActiveTabId}`;
 
-  const nextTheme: 'dark' | 'light' = cloudState.theme === 'light' ? 'light' : 'dark';
+  const nextTheme: 'dark' | 'light' = normalizedCloudState.theme === 'light' ? 'light' : 'dark';
 
   const localActiveRaw =
     typeof window !== 'undefined' ? window.localStorage.getItem(activeWsKey) : null;
@@ -876,7 +943,7 @@ export async function registerAccount(
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      'X-DM-Requested-With': '1',
+      'X-GZ-Requested-With': '1',
     },
     body: JSON.stringify({ username, password }),
   });
@@ -896,7 +963,7 @@ export async function loginAccount(
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      'X-DM-Requested-With': '1',
+      'X-GZ-Requested-With': '1',
     },
     body: JSON.stringify({ username, password }),
   });
@@ -912,7 +979,7 @@ export async function logoutAccount(): Promise<void> {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
-      'X-DM-Requested-With': '1',
+      'X-GZ-Requested-With': '1',
     },
   });
 }
@@ -1005,6 +1072,9 @@ export async function fetchSyncState(): Promise<CloudStateResponse> {
     err.status = res.status;
     throw err;
   }
+  if (data.state) {
+    data.state = normalizeCloudStateKeys(data.state);
+  }
   return data;
 }
 
@@ -1035,7 +1105,7 @@ export async function pushSyncState(params: {
     keepalive: useKeepalive,
     headers: {
       'Content-Type': 'application/json',
-      'X-DM-Requested-With': '1',
+      'X-GZ-Requested-With': '1',
     },
     body: bodyStr,
   });

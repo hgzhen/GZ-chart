@@ -163,7 +163,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-DM-Requested-With',
+      'Access-Control-Allow-Headers': 'Content-Type, X-GZ-Requested-With, X-DM-Requested-With',
     });
     res.end();
     return;
@@ -214,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(
-        `<!doctype html><html><body style="font-family:sans-serif;background:#151619;color:#e8e8e8;padding:32px"><h2>DM Orderflow · cTrader Open API</h2>${statusHtml}</body></html>`
+        `<!doctype html><html><body style="font-family:sans-serif;background:#151619;color:#e8e8e8;padding:32px"><h2>GZchart · cTrader Open API</h2>${statusHtml}</body></html>`
       );
       return;
     }

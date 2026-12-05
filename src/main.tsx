@@ -1,7 +1,11 @@
+import './chart/cloudSync';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import './styles/dmcharts.css';
+import { migrateLegacyLocalStorage } from './chart/cloudSync';
+import './styles/gzchart.css';
 import { App } from './App';
+
+migrateLegacyLocalStorage();
 
 createRoot(document.getElementById('chart')!).render(
   <StrictMode>

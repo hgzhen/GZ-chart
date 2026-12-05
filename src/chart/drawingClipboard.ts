@@ -5,7 +5,7 @@ export type SerializedDrawingDoc = ReturnType<
   NonNullable<VelaWorkspace['active']>['chart']['drawings']['all']
 >[number];
 
-const CLIPBOARD_STORAGE_KEY = 'dmcharts-drawing-clipboard-v1';
+const CLIPBOARD_STORAGE_KEY = 'gzchart-drawing-clipboard-v1';
 
 export interface DrawingClipboardEntry {
   sourceSymbol: string;
@@ -513,8 +513,8 @@ export function createDrawingClipboardManager(
     }
   };
 
-  window.addEventListener('dm:copy-drawing', onCopyEvent);
-  window.addEventListener('dm:paste-drawings', onPasteEvent);
+  window.addEventListener('gz:copy-drawing', onCopyEvent);
+  window.addEventListener('gz:paste-drawings', onPasteEvent);
   window.addEventListener('keydown', onKeyDown, true);
 
   return {
@@ -522,8 +522,8 @@ export function createDrawingClipboardManager(
     pasteToCell,
     dispose() {
       disposed = true;
-      window.removeEventListener('dm:copy-drawing', onCopyEvent);
-      window.removeEventListener('dm:paste-drawings', onPasteEvent);
+      window.removeEventListener('gz:copy-drawing', onCopyEvent);
+      window.removeEventListener('gz:paste-drawings', onPasteEvent);
       window.removeEventListener('keydown', onKeyDown, true);
       unsubActive?.();
       unsubLayout?.();

@@ -7,17 +7,17 @@
 将项目上传到 VPS 后，在项目根目录执行：
 
 ```bash
-docker build -t dmcharts-local .
-docker run -d --name dmcharts -p 8080:8080 --restart unless-stopped dmcharts-local
+docker build -t gzchart-local .
+docker run -d --name gzchart -p 8080:8080 --restart unless-stopped gzchart-local
 ```
 
 如果需要使用你的 TradingView 付费账号获取更深历史或去除匿名延迟，可附带环境变量：
 
 ```bash
-docker run -d --name dmcharts -p 8080:8080 \
+docker run -d --name gzchart -p 8080:8080 \
   -e TV_SESSION=你的sessionid \
   -e TV_SIGNATURE=你的sessionid_sign \
-  --restart unless-stopped dmcharts-local
+  --restart unless-stopped gzchart-local
 ```
 
 随后访问 `http://你的VPS_IP:8080` 即可（如需绑定域名与 HTTPS，可用外层 Nginx 参考 [nginx.conf](file:///e:/Work/agy/nginx.conf) 反代到 `127.0.0.1:8080`，注意保留 `/ws/tv` 的 WebSocket 转发）。

@@ -204,8 +204,8 @@ export function App() {
       if (!detail) return;
       openCreateAlertAt(detail.symbol || marketSymbolRef.current, detail.price);
     };
-    window.addEventListener('dm:create-alert-at-price', onCreateEvt);
-    return () => window.removeEventListener('dm:create-alert-at-price', onCreateEvt);
+    window.addEventListener('gz:create-alert-at-price', onCreateEvt);
+    return () => window.removeEventListener('gz:create-alert-at-price', onCreateEvt);
   }, [openCreateAlertAt]);
 
   useEffect(() => {
@@ -244,7 +244,7 @@ export function App() {
       marketInfo.lastPrice !== undefined
         ? marketInfo.lastPrice.toLocaleString('en-US', { maximumFractionDigits: 2 })
         : '';
-    document.title = `${marketInfo.symbol}${priceStr ? ` ${priceStr}` : ''} · DM Orderflow`;
+    document.title = `${marketInfo.symbol}${priceStr ? ` ${priceStr}` : ''} · GZchart`;
   }, [marketInfo]);
 
   useEffect(() => {
@@ -269,12 +269,12 @@ export function App() {
     const onOpenGoToEvt = () => setGoToOpen(true);
     const onOpenExportCsvEvt = () => setExportCsvOpen(true);
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('dm:open-goto-time', onOpenGoToEvt);
-    window.addEventListener('dm:open-export-csv', onOpenExportCsvEvt);
+    window.addEventListener('gz:open-goto-time', onOpenGoToEvt);
+    window.addEventListener('gz:open-export-csv', onOpenExportCsvEvt);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('dm:open-goto-time', onOpenGoToEvt);
-      window.removeEventListener('dm:open-export-csv', onOpenExportCsvEvt);
+      window.removeEventListener('gz:open-goto-time', onOpenGoToEvt);
+      window.removeEventListener('gz:open-export-csv', onOpenExportCsvEvt);
     };
   }, []);
 
@@ -1529,8 +1529,8 @@ export function App() {
 
   useEffect(() => {
     const onToggleEvt = () => toggleReplayMode();
-    window.addEventListener('dm:toggle-replay', onToggleEvt);
-    return () => window.removeEventListener('dm:toggle-replay', onToggleEvt);
+    window.addEventListener('gz:toggle-replay', onToggleEvt);
+    return () => window.removeEventListener('gz:toggle-replay', onToggleEvt);
   }, [toggleReplayMode]);
 
   useEffect(() => {
@@ -1948,7 +1948,7 @@ export function App() {
           <VelaHost
             key={`${activeTab.id}:${syncHydrationSeq}`}
             theme={theme}
-            persistKey={`dmcharts-mkt-${activeTab.id}`}
+            persistKey={`gzchart-mkt-${activeTab.id}`}
             initialSymbol={activeTab.symbol}
             initialTimeframe={activeTab.timeframe}
             pickingReplayCut={pickingReplayCut}
