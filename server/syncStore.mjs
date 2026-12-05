@@ -3,6 +3,32 @@ import path from 'node:path';
 import { getDataDir, getSessionUser, hasCsrfHeader } from './auth.mjs';
 
 const MAX_SYNC_BYTES = 5 * 1024 * 1024;
+const MAX_SSE_PER_USER = 12;
+const SSE_HEARTBEAT_MS = 25_000;
+
+/** @type {Map<string, Set<{ res: import('node:http').ServerResponse; cleanup: () => void }>>} */
+const syncSubscribers = new Map();
+
+function writeSseEvent(res, eventName, payloadObj) {
+  if (!res || res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(payloadObj)}\n\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function broadcastSyncUpdate(uid, payloadObj) {
+  const subs = syncSubscribers.get(uid);
+  if (!subs || subs.size === 0) return;
+  for (const sub of Array.from(subs)) {
+    const ok = writeSseEvent(sub.res, 'sync_update', payloadObj);
+    if (!ok) {
+      sub.cleanup();
+    }
+  }
+}
 
 function getSyncDir() {
   const dir = path.join(getDataDir(), 'sync');
@@ -61,6 +87,92 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
   }
 
   const { current: currentPath } = getSyncPaths(user.id);
+
+  if (pathname === '/api/sync/events' && req.method === 'GET') {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders?.();
+
+    let subs = syncSubscribers.get(user.id);
+    if (!subs) {
+      subs = new Set();
+      syncSubscribers.set(user.id, subs);
+    }
+    while (subs.size >= MAX_SSE_PER_USER) {
+      const oldest = subs.values().next().value;
+      if (!oldest) break;
+      oldest.cleanup();
+      try {
+        oldest.res.end();
+      } catch {
+        // ignore closed response
+      }
+    }
+
+    let cleaned = false;
+    let heartbeat = null;
+    const entry = {
+      res,
+      cleanup: () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (heartbeat !== null) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        const curSet = syncSubscribers.get(user.id);
+        if (curSet) {
+          curSet.delete(entry);
+          if (curSet.size === 0) {
+            syncSubscribers.delete(user.id);
+          }
+        }
+      },
+    };
+    subs.add(entry);
+
+    const current = readSyncFile(currentPath);
+    if (!current) {
+      writeSseEvent(res, 'sync_meta', {
+        exists: false,
+        revision: 0,
+        updatedAt: 0,
+        deviceId: null,
+        clientHash: null,
+      });
+    } else {
+      writeSseEvent(res, 'sync_meta', {
+        exists: true,
+        revision: Number(current.revision || 0),
+        updatedAt: Number(current.updatedAt || 0),
+        deviceId: current.deviceId || null,
+        clientHash: current.clientHash || null,
+      });
+    }
+
+    heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        entry.cleanup();
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        entry.cleanup();
+      }
+    }, SSE_HEARTBEAT_MS);
+    heartbeat.unref?.();
+
+    req.on('close', entry.cleanup);
+    res.on('close', entry.cleanup);
+    return true;
+  }
 
   if (pathname === '/api/sync/meta' && req.method === 'GET') {
     const current = readSyncFile(currentPath);
@@ -161,6 +273,12 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
       state,
     };
     writeSyncAtomic(user.id, nextRecord);
+    broadcastSyncUpdate(user.id, {
+      revision: nextRevision,
+      updatedAt,
+      deviceId,
+      clientHash,
+    });
 
     sendSyncJson(res, 200, {
       ok: true,

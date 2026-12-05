@@ -1,3 +1,5 @@
+import { sameTvSymbol } from './tradingViewProvider';
+
 export interface AuthUser {
   id: string;
   username: string;
@@ -53,6 +55,7 @@ export const CLOUD_SYNC_APPLIED_EVENT = 'dm:cloud-sync-applied';
 export const WORKSPACE_TABS_KEY = 'dmcharts-workspace-tabs-v1';
 const SYNC_META_KEY = 'dmcharts-sync-meta-v1';
 const PREAPPLY_BACKUP_KEY = 'dmcharts-sync-preapply-backup-v1';
+const AUTO_SYNC_ENABLED_KEY = 'dmcharts-auto-sync-enabled-v1';
 
 const EXACT_SYNC_KEYS = new Set([
   WORKSPACE_TABS_KEY,
@@ -71,7 +74,47 @@ const EXCLUDED_SYNC_KEYS = new Set([
   'dmcharts-drawing-clipboard-v1',
   SYNC_META_KEY,
   PREAPPLY_BACKUP_KEY,
+  AUTO_SYNC_ENABLED_KEY,
 ]);
+
+export function getAutoSyncEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(AUTO_SYNC_ENABLED_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoSyncEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUTO_SYNC_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadPreApplyBackup(): SyncedStatePayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PREAPPLY_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SyncedStatePayload | null;
+    if (
+      !parsed ||
+      parsed.schemaVersion !== 1 ||
+      !Array.isArray(parsed.tabs) ||
+      !parsed.storage ||
+      typeof parsed.storage !== 'object'
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export function isSyncedStorageKey(key: string | null | undefined): key is string {
   if (!key || EXCLUDED_SYNC_KEYS.has(key)) return false;
@@ -424,6 +467,19 @@ function ensureStorageHook(): void {
   }
 }
 
+let suppressVelaStorageWritesUntil = 0;
+
+export function suppressSyncedVelaStorageWrites(durationMs = 1000): void {
+  suppressVelaStorageWritesUntil = Math.max(
+    suppressVelaStorageWritesUntil,
+    Date.now() + durationMs
+  );
+}
+
+export function clearSyncedVelaStorageWriteSuppression(): void {
+  suppressVelaStorageWritesUntil = 0;
+}
+
 export function notifySyncedStorageChange(key: string | null | undefined): void {
   notifyStorageChange(key);
 }
@@ -438,6 +494,7 @@ export function createSyncedVelaStorage() {
       }
     },
     set(key: string, value: string): void {
+      if (Date.now() < suppressVelaStorageWritesUntil) return;
       try {
         if (typeof window !== 'undefined') {
           if (window.localStorage.getItem(key) === value) return;
@@ -449,6 +506,7 @@ export function createSyncedVelaStorage() {
       }
     },
     remove(key: string): void {
+      if (Date.now() < suppressVelaStorageWritesUntil) return;
       try {
         if (typeof window !== 'undefined') {
           if (window.localStorage.getItem(key) === null) return;
@@ -470,30 +528,284 @@ export function subscribeSyncedStorageChanges(cb: (key: string) => void): () => 
   };
 }
 
-export function applyCloudStateToLocal(
-  cloudState: SyncedStatePayload,
-  defaultTabs: SavedWorkspaceTab[]
-): { tabs: SavedWorkspaceTab[]; activeTabId: string; theme: 'dark' | 'light' } {
-  if (typeof window !== 'undefined') {
-    const saved = loadSavedWorkspaceTabs(defaultTabs);
-    const curTheme = document.documentElement.getAttribute('data-of-theme') === 'light' ? 'light' : 'dark';
-    const backup = collectLocalSyncState(saved.tabs, saved.activeTabId, curTheme);
-    try {
-      window.localStorage.setItem(PREAPPLY_BACKUP_KEY, JSON.stringify(backup));
-    } catch {
-      // ignore quota failures for optional safety backup
+export interface ApplyCloudStateOptions {
+  preserveViewport?: boolean;
+  currentActiveTabId?: string;
+  saveBackup?: boolean;
+}
+
+export interface ApplyCloudStateResult {
+  tabs: SavedWorkspaceTab[];
+  activeTabId: string;
+  theme: 'dark' | 'light';
+  activeTabChanged: boolean;
+  activeWorkspaceDoc: Record<string, unknown> | null;
+  activeWorkspaceChanged: boolean;
+  remoteFocusedSymbol: string | null;
+  remoteFocusedTabId: string | null;
+  backupSaved: boolean;
+}
+
+function safeParseJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+interface ChartCellLike extends Record<string, unknown> {
+  id?: string;
+  symbol?: string;
+  provider?: string;
+  timeframe?: string;
+  session?: string;
+}
+
+function resolveCellSymbol(cell: ChartCellLike | undefined): string {
+  if (!cell) return '';
+  const sym = typeof cell.symbol === 'string' ? cell.symbol.trim() : '';
+  if (!sym) return '';
+  if (sym.includes(':')) return sym;
+  const prov = typeof cell.provider === 'string' ? cell.provider.trim().toUpperCase() : '';
+  return prov ? `${prov}:${sym}` : sym;
+}
+
+function findMatchingCloudCell(
+  cloudCharts: ChartCellLike[],
+  localSymbol: string,
+  localId?: string
+): ChartCellLike | null {
+  if (!localSymbol) return null;
+  const byId = localId ? cloudCharts.find((c) => c.id === localId) : undefined;
+  if (byId && sameTvSymbol(resolveCellSymbol(byId), localSymbol)) {
+    return byId;
+  }
+  return cloudCharts.find((c) => sameTvSymbol(resolveCellSymbol(c), localSymbol)) ?? null;
+}
+
+function mergeActiveWorkspacePreservingViewport(
+  localRaw: string | null,
+  cloudRaw: string | null
+): {
+  mergedRaw: string | null;
+  mergedDoc: Record<string, unknown> | null;
+  changed: boolean;
+  remoteFocusedSymbol: string | null;
+  preservedActiveSymbol: string | null;
+  preservedActiveTimeframe: string | null;
+} {
+  const localDoc = safeParseJsonObject(localRaw);
+  const cloudDoc = safeParseJsonObject(cloudRaw);
+  if (!cloudDoc) {
+    return {
+      mergedRaw: localRaw ?? null,
+      mergedDoc: localDoc,
+      changed: false,
+      remoteFocusedSymbol: null,
+      preservedActiveSymbol: null,
+      preservedActiveTimeframe: null,
+    };
+  }
+  if (!localDoc || !Array.isArray(localDoc.charts) || !Array.isArray(cloudDoc.charts)) {
+    const serialized = JSON.stringify(cloudDoc);
+    return {
+      mergedRaw: serialized,
+      mergedDoc: cloudDoc,
+      changed: localRaw !== serialized,
+      remoteFocusedSymbol: null,
+      preservedActiveSymbol: null,
+      preservedActiveTimeframe: null,
+    };
+  }
+
+  const localCharts = localDoc.charts as ChartCellLike[];
+  const cloudCharts = cloudDoc.charts as ChartCellLike[];
+  const localActiveId = typeof localDoc.activeCellId === 'string' ? localDoc.activeCellId : '';
+  const localActiveCell = localCharts.find((c) => c.id === localActiveId) ?? localCharts[0];
+  const cloudActiveId = typeof cloudDoc.activeCellId === 'string' ? cloudDoc.activeCellId : '';
+  const cloudActiveCell = cloudCharts.find((c) => c.id === cloudActiveId) ?? cloudCharts[0];
+
+  const localActiveSym = resolveCellSymbol(localActiveCell);
+  const cloudActiveSym = resolveCellSymbol(cloudActiveCell);
+  const sameShape =
+    localDoc.layout === cloudDoc.layout && localCharts.length === cloudCharts.length;
+
+  let mergedDoc: Record<string, unknown>;
+  let remoteFocusedSymbol: string | null = null;
+
+  if (sameShape) {
+    const mergedCharts = localCharts.map((lc, idx) => {
+      const lcSym = resolveCellSymbol(lc);
+      const matched = findMatchingCloudCell(cloudCharts, lcSym, lc.id);
+      if (matched) {
+        return {
+          ...matched,
+          id: lc.id ?? matched.id,
+          symbol: lc.symbol ?? matched.symbol,
+          provider: lc.provider ?? matched.provider,
+          timeframe: lc.timeframe ?? matched.timeframe,
+          session: lc.session ?? matched.session,
+        };
+      }
+      const counterpart = cloudCharts[idx];
+      const counterpartSym = resolveCellSymbol(counterpart);
+      if (!remoteFocusedSymbol && counterpartSym && lcSym && !sameTvSymbol(counterpartSym, lcSym)) {
+        remoteFocusedSymbol = counterpartSym;
+      }
+      return lc;
+    });
+
+    mergedDoc = {
+      ...cloudDoc,
+      layout: localDoc.layout,
+      trackSizes: localDoc.trackSizes,
+      activeCellId: localDoc.activeCellId,
+      charts: mergedCharts,
+    };
+  } else {
+    const activeMatched = findMatchingCloudCell(cloudCharts, localActiveSym, localActiveCell?.id);
+    if (activeMatched) {
+      const mergedCharts = cloudCharts.map((cc) => {
+        const ccSym = resolveCellSymbol(cc);
+        const lcMatch = localCharts.find((lc) => sameTvSymbol(resolveCellSymbol(lc), ccSym));
+        if (!lcMatch) return cc;
+        return {
+          ...cc,
+          symbol: lcMatch.symbol ?? cc.symbol,
+          provider: lcMatch.provider ?? cc.provider,
+          timeframe: lcMatch.timeframe ?? cc.timeframe,
+          session: lcMatch.session ?? cc.session,
+        };
+      });
+      mergedDoc = {
+        ...cloudDoc,
+        charts: mergedCharts,
+      };
+    } else {
+      // Cloud changed active symbol + layout; keep local charts untouched and sync shared workspace prefs only.
+      mergedDoc = {
+        ...localDoc,
+        favorites: cloudDoc.favorites ?? localDoc.favorites,
+        timeframeFavorites: cloudDoc.timeframeFavorites ?? localDoc.timeframeFavorites,
+        drawingTools: cloudDoc.drawingTools ?? localDoc.drawingTools,
+        timezone: cloudDoc.timezone ?? localDoc.timezone,
+        panels: cloudDoc.panels ?? localDoc.panels,
+      };
+      if (cloudActiveSym && (!localActiveSym || !sameTvSymbol(cloudActiveSym, localActiveSym))) {
+        remoteFocusedSymbol = cloudActiveSym;
+      }
     }
   }
 
-  const incomingStorage = cloudState.storage || {};
-  const nextTabs =
+  const mergedSerialized = JSON.stringify(mergedDoc);
+  const localSerialized = JSON.stringify(localDoc);
+  const finalActiveCharts = (mergedDoc.charts as ChartCellLike[]) ?? localCharts;
+  const finalActiveId = typeof mergedDoc.activeCellId === 'string' ? mergedDoc.activeCellId : '';
+  const finalActiveCell = finalActiveCharts.find((c) => c.id === finalActiveId) ?? finalActiveCharts[0];
+
+  return {
+    mergedRaw: mergedSerialized,
+    mergedDoc,
+    changed: mergedSerialized !== localSerialized,
+    remoteFocusedSymbol,
+    preservedActiveSymbol: resolveCellSymbol(finalActiveCell) || null,
+    preservedActiveTimeframe:
+      typeof finalActiveCell?.timeframe === 'string' ? finalActiveCell.timeframe : null,
+  };
+}
+
+export function applyCloudStateToLocal(
+  cloudState: SyncedStatePayload,
+  defaultTabs: SavedWorkspaceTab[],
+  options?: ApplyCloudStateOptions
+): ApplyCloudStateResult {
+  const preserveViewport = Boolean(options?.preserveViewport);
+  const saveBackup = options?.saveBackup !== false;
+  let backupSaved = false;
+
+  const savedBefore =
+    typeof window !== 'undefined'
+      ? loadSavedWorkspaceTabs(defaultTabs)
+      : { tabs: defaultTabs, activeTabId: defaultTabs[0]?.id ?? 'main' };
+  const prevActiveTabId = options?.currentActiveTabId || savedBefore.activeTabId;
+
+  if (typeof window !== 'undefined' && saveBackup) {
+    const curTheme = document.documentElement.getAttribute('data-of-theme') === 'light' ? 'light' : 'dark';
+    const backup = collectLocalSyncState(savedBefore.tabs, savedBefore.activeTabId, curTheme);
+    try {
+      window.localStorage.setItem(PREAPPLY_BACKUP_KEY, JSON.stringify(backup));
+      backupSaved = true;
+    } catch {
+      // ignore storage quota failures for optional safety backup
+    }
+  }
+
+  const incomingStorage = { ...(cloudState.storage || {}) };
+  let nextTabs =
     Array.isArray(cloudState.tabs) && cloudState.tabs.length > 0
       ? cloudState.tabs.map((t) => ({ ...t }))
-      : defaultTabs;
-  const nextActiveTabId = nextTabs.some((t) => t.id === cloudState.activeTabId)
+      : defaultTabs.map((t) => ({ ...t }));
+  const cloudActiveTabId = nextTabs.some((t) => t.id === cloudState.activeTabId)
     ? cloudState.activeTabId
     : nextTabs[0].id;
+
+  const nextActiveTabId =
+    preserveViewport && nextTabs.some((t) => t.id === prevActiveTabId)
+      ? prevActiveTabId
+      : cloudActiveTabId;
+  const activeTabChanged = prevActiveTabId !== nextActiveTabId;
+  const activeWsKey = `dmcharts-mkt-${nextActiveTabId}`;
+
   const nextTheme: 'dark' | 'light' = cloudState.theme === 'light' ? 'light' : 'dark';
+
+  const localActiveRaw =
+    typeof window !== 'undefined' ? window.localStorage.getItem(activeWsKey) : null;
+  let activeWorkspaceDoc: Record<string, unknown> | null = null;
+  let activeWorkspaceChanged = false;
+  let remoteFocusedSymbol: string | null = null;
+  const remoteFocusedTabId: string | null =
+    preserveViewport && cloudActiveTabId !== nextActiveTabId ? cloudActiveTabId : null;
+
+  if (preserveViewport) {
+    if (remoteFocusedTabId) {
+      const remoteTab = nextTabs.find((t) => t.id === remoteFocusedTabId);
+      if (remoteTab?.symbol) {
+        remoteFocusedSymbol = remoteTab.symbol;
+      }
+    }
+    const merged = mergeActiveWorkspacePreservingViewport(
+      localActiveRaw,
+      incomingStorage[activeWsKey] ?? null
+    );
+    if (merged.mergedRaw !== null) {
+      incomingStorage[activeWsKey] = merged.mergedRaw;
+    }
+    activeWorkspaceDoc = merged.mergedDoc;
+    activeWorkspaceChanged = merged.changed;
+    if (!remoteFocusedSymbol && merged.remoteFocusedSymbol) {
+      remoteFocusedSymbol = merged.remoteFocusedSymbol;
+    }
+    if (merged.preservedActiveSymbol) {
+      nextTabs = nextTabs.map((t) =>
+        t.id === nextActiveTabId
+          ? {
+              ...t,
+              symbol: merged.preservedActiveSymbol!,
+              timeframe: merged.preservedActiveTimeframe || t.timeframe,
+            }
+          : t
+      );
+    }
+  } else {
+    const cloudActiveRaw = incomingStorage[activeWsKey] ?? null;
+    activeWorkspaceDoc = safeParseJsonObject(cloudActiveRaw);
+    activeWorkspaceChanged = localActiveRaw !== cloudActiveRaw;
+  }
 
   if (typeof window !== 'undefined') {
     suppressStorageHook = true;
@@ -524,7 +836,17 @@ export function applyCloudStateToLocal(
     window.dispatchEvent(new CustomEvent(CLOUD_SYNC_APPLIED_EVENT));
   }
 
-  return { tabs: nextTabs, activeTabId: nextActiveTabId, theme: nextTheme };
+  return {
+    tabs: nextTabs,
+    activeTabId: nextActiveTabId,
+    theme: nextTheme,
+    activeTabChanged,
+    activeWorkspaceDoc,
+    activeWorkspaceChanged,
+    remoteFocusedSymbol,
+    remoteFocusedTabId,
+    backupSaved,
+  };
 }
 
 async function parseJsonSafe<T>(res: Response): Promise<T & { error?: string }> {
@@ -593,6 +915,65 @@ export async function logoutAccount(): Promise<void> {
       'X-DM-Requested-With': '1',
     },
   });
+}
+
+export interface SyncRemoteEvent {
+  exists?: boolean;
+  revision: number;
+  updatedAt: number;
+  deviceId: string | null;
+  clientHash: string | null;
+}
+
+export function subscribeCloudSyncEvents(handlers: {
+  onMeta?: (ev: SyncRemoteEvent) => void;
+  onUpdate?: (ev: SyncRemoteEvent) => void;
+  onStatusChange?: (connected: boolean) => void;
+}): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+
+  const source = new EventSource('/api/sync/events');
+
+  const handleParsedEvent = (
+    raw: Event,
+    cb?: (ev: SyncRemoteEvent) => void
+  ) => {
+    if (!cb) return;
+    const msg = raw as MessageEvent<string>;
+    if (!msg?.data) return;
+    try {
+      const parsed = JSON.parse(msg.data) as SyncRemoteEvent;
+      if (parsed && typeof parsed === 'object') {
+        cb(parsed);
+      }
+    } catch {
+      // ignore malformed SSE event payload
+    }
+  };
+
+  const onOpen = () => {
+    handlers.onStatusChange?.(true);
+  };
+  const onError = () => {
+    handlers.onStatusChange?.(false);
+  };
+  const onMetaEvt = (ev: Event) => handleParsedEvent(ev, handlers.onMeta);
+  const onUpdateEvt = (ev: Event) => handleParsedEvent(ev, handlers.onUpdate);
+
+  source.addEventListener('open', onOpen);
+  source.addEventListener('error', onError);
+  source.addEventListener('sync_meta', onMetaEvt);
+  source.addEventListener('sync_update', onUpdateEvt);
+
+  return () => {
+    source.removeEventListener('open', onOpen);
+    source.removeEventListener('error', onError);
+    source.removeEventListener('sync_meta', onMetaEvt);
+    source.removeEventListener('sync_update', onUpdateEvt);
+    source.close();
+  };
 }
 
 export async function fetchSyncMeta(): Promise<CloudMetaResponse> {

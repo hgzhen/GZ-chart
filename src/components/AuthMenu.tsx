@@ -17,6 +17,9 @@ export interface AuthMenuProps {
   lastSyncedAt: number;
   syncError: string | null;
   remoteNewerAt: number | null;
+  autoSyncEnabled: boolean;
+  deferredSyncPending?: boolean;
+  onToggleAutoSync: (enabled: boolean) => void;
   onOpenAuthModal: () => void;
   onSyncPushNow: () => void;
   onSyncPullNow: () => void;
@@ -58,6 +61,9 @@ export function AuthMenu({
   lastSyncedAt,
   syncError,
   remoteNewerAt,
+  autoSyncEnabled,
+  deferredSyncPending,
+  onToggleAutoSync,
   onOpenAuthModal,
   onSyncPushNow,
   onSyncPullNow,
@@ -163,6 +169,29 @@ export function AuthMenu({
           </div>
 
           <div className="of-auth-dd-actions">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoSyncEnabled}
+              className="of-auth-dd-toggle"
+              data-testid="auth-auto-sync-toggle"
+              onClick={() => onToggleAutoSync(!autoSyncEnabled)}
+            >
+              <div className="of-auth-dd-toggle-text">
+                <span>实时自动同步</span>
+                <span className="of-auth-dd-toggle-sub">
+                  {autoSyncEnabled
+                    ? deferredSyncPending
+                      ? '回放/操作结束后自动同步'
+                      : '云端更新免确认 · 冲突以云端为准'
+                    : '已暂停 · 发现更新时手动确认'}
+                </span>
+              </div>
+              <span className={`of-switch${autoSyncEnabled ? ' is-checked' : ''}`}>
+                <span className="of-switch-thumb" />
+              </span>
+            </button>
+
             <button
               type="button"
               className="of-auth-dd-item"

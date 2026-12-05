@@ -515,6 +515,158 @@ body,
   font-weight: 500;
 }
 
+.of-auth-dd-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--of-text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.of-auth-dd-toggle:hover {
+  background: var(--of-surface-hover);
+  color: var(--of-text-strong);
+}
+
+.of-auth-dd-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.of-auth-dd-toggle-sub {
+  font-size: 10.5px;
+  color: var(--of-text-muted);
+  line-height: 1.25;
+}
+
+.of-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--of-border);
+  transition: background-color 0.16s ease;
+}
+
+.of-switch.is-checked {
+  background: var(--of-accent);
+}
+
+.of-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.16s ease;
+}
+
+.of-switch.is-checked .of-switch-thumb {
+  transform: translateX(13px);
+}
+
+.of-sync-toast {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--of-surface-elevated);
+  border: 1px solid var(--of-border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  color: var(--of-text-strong);
+  font-size: 12px;
+  z-index: 95;
+}
+
+.of-sync-toast-icon {
+  flex-shrink: 0;
+  color: var(--of-accent);
+}
+
+.of-sync-toast-msg {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.of-sync-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.of-sync-toast-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--of-border);
+  background: var(--of-surface);
+  color: var(--of-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.of-sync-toast-btn:hover {
+  background: var(--of-surface-hover);
+  color: var(--of-text-strong);
+}
+
+.of-sync-toast-btn--primary {
+  background: var(--of-accent);
+  border-color: var(--of-accent);
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.of-sync-toast-btn--primary:hover {
+  filter: brightness(1.08);
+  background: var(--of-accent);
+  color: #ffffff;
+}
+
+.of-sync-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--of-text-muted);
+  cursor: pointer;
+}
+
+.of-sync-toast-close:hover {
+  background: var(--of-surface-hover);
+  color: var(--of-text-strong);
+}
+
 /* 2. Quick DM Action Strip / Floating Controls */
 .of-main-body {
   flex: 1;
