@@ -42,6 +42,15 @@ import {
 } from './chart/tradingViewProvider';
 import type { ReplayExtenderHandle, ReplayNotice } from './chart/replayExtender';
 import { replayBroker, type ReplayBar as BrokerReplayBar } from './chart/replayBroker';
+import {
+  clearAutoReplayCheckpoint,
+  deleteManualReplayRecord,
+  renameManualReplayRecord,
+  saveAutoReplayCheckpoint,
+  saveManualReplayRecord,
+  useReplaySaves,
+  type ReplaySaveRecord,
+} from './chart/replaySavesStore';
 import { getActiveChartBars, getLatestChartBar, onActiveBarsUpdated } from './chart/replayOverlay';
 import { usePriceAlertEngine } from './chart/alertStore';
 import { WorkspaceTabStrip, type WorkspaceTab } from './components/WorkspaceTabStrip';
@@ -198,8 +207,17 @@ export function App() {
   });
   const marketSymbolRef = useRef(marketInfo.symbol);
   marketSymbolRef.current = marketInfo.symbol;
+  const marketTimeframeRef = useRef(marketInfo.timeframe);
+  marketTimeframeRef.current = marketInfo.timeframe;
   const marketLastPriceRef = useRef(marketInfo.lastPrice);
   marketLastPriceRef.current = marketInfo.lastPrice;
+  const replayStateRef = useRef(replayState);
+  replayStateRef.current = replayState;
+  const replaySpeedMsRef = useRef(replaySpeedMs);
+  replaySpeedMsRef.current = replaySpeedMs;
+  const resumingReplayRef = useRef(false);
+  const lastAutoCheckpointAtRef = useRef(0);
+  const replaySaves = useReplaySaves();
   const crosshairPriceRef = useRef<number | null>(null);
   const alertDraftSeqRef = useRef(0);
   const [alertDraft, setAlertDraft] = useState<AlertCreateDraft | null>(null);
@@ -1425,60 +1443,63 @@ export function App() {
     }
   };
 
-  const startReplayAtTimestamp = useCallback(async (time: number) => {
-    const ws = wsRef.current;
-    if (!ws) return;
-    setPickingReplayCut(false);
-    setReplayNotice(null);
-    replayExtenderRef.current?.reset();
-    historicalJumpRef.current?.clearAllState();
+  const startReplayAtTimestamp = useCallback(
+    async (time: number, opts?: { trustLoadedBounds?: boolean }) => {
+      const ws = wsRef.current;
+      if (!ws) return;
+      setPickingReplayCut(false);
+      setReplayNotice(null);
+      replayExtenderRef.current?.reset();
+      historicalJumpRef.current?.clearAllState();
 
-    const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
-    setReplayHistoryAnchor(time);
+      const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+      setReplayHistoryAnchor(time);
 
-    const needsWindowedReload = cells.some((cell) => {
-      const stepMs = estimateTimeframeMs(cell.timeframe || '5');
-      const bounds = cell.chart.replay.bounds;
-      const farBack = Date.now() - time > 500 * stepMs;
-      const outOfLoaded = !bounds || time < bounds.first || time > bounds.last;
-      return farBack || outOfLoaded;
-    });
+      const needsWindowedReload = cells.some((cell) => {
+        const stepMs = estimateTimeframeMs(cell.timeframe || '5');
+        const bounds = cell.chart.replay.bounds;
+        const farBack = !opts?.trustLoadedBounds && Date.now() - time > 500 * stepMs;
+        const outOfLoaded = !bounds || time < bounds.first || time > bounds.last;
+        return farBack || outOfLoaded;
+      });
 
-    if (needsWindowedReload) {
-      setReplayLoading(true);
-      try {
-        clearReplayBarCache();
-        const wasReplayActive = ws.replay.state.active;
-        const reloadTargets = wasReplayActive
-          ? cells
-          : cells.filter((cell) => {
-              const bounds = cell.chart.replay.bounds;
-              return !bounds || time < bounds.first || time > bounds.last;
-            });
-        // Kick off forced reloads before ws.replay.stop() so Vela ends replay with resume:false
-        // and does not start an uncancellable healGap backfill from old anchor bars to Date.now().
-        const reloads = reloadTargets.map((cell) =>
-          cell.chart
-            .setMarket({ bars: 1500, force: true })
-            .then(() => cell.chart.ready())
-            .catch(() => {})
-        );
-        if (wasReplayActive) {
-          ws.replay.stop();
+      if (needsWindowedReload) {
+        setReplayLoading(true);
+        try {
+          clearReplayBarCache();
+          const wasReplayActive = ws.replay.state.active;
+          const reloadTargets = wasReplayActive
+            ? cells
+            : cells.filter((cell) => {
+                const bounds = cell.chart.replay.bounds;
+                return !bounds || time < bounds.first || time > bounds.last;
+              });
+          // Kick off forced reloads before ws.replay.stop() so Vela ends replay with resume:false
+          // and does not start an uncancellable healGap backfill from old anchor bars to Date.now().
+          const reloads = reloadTargets.map((cell) =>
+            cell.chart
+              .setMarket({ bars: 1500, force: true })
+              .then(() => cell.chart.ready())
+              .catch(() => {})
+          );
+          if (wasReplayActive) {
+            ws.replay.stop();
+          }
+          await Promise.all(reloads);
+        } finally {
+          setReplayLoading(false);
         }
-        await Promise.all(reloads);
-      } finally {
-        setReplayLoading(false);
       }
-    }
 
-    await ws.replay.start({ from: time });
-    const latest = getLatestChartBar();
-    if (latest) {
-      setCurrentReplayBar(latest);
-      replayBroker.updateMark(marketSymbolRef.current, latest.close, latest.time);
-    }
-  }, []);
+      await ws.replay.start({ from: time });
+      const latest = getLatestChartBar();
+      if (latest) {
+        setCurrentReplayBar(latest);
+        replayBroker.updateMark(marketSymbolRef.current, latest.close, latest.time);
+      }
+    },
+    []
+  );
 
   const handleReplayCutPicked = useCallback(
     (time: number) => startReplayAtTimestamp(time),
@@ -1566,7 +1587,114 @@ export function App() {
     if (!active) setPickingReplayCut(true);
   }, []);
 
+  const captureAutoCheckpoint = useCallback(
+    (opts?: { force?: boolean; notifyCloud?: boolean }) => {
+      if (resumingReplayRef.current) return;
+      const st = replayStateRef.current;
+      if (!st.active || !st.cursorTime || !Number.isFinite(st.cursorTime)) return;
+      const now = Date.now();
+      if (!opts?.force && st.playing && now - lastAutoCheckpointAtRef.current < 1500) {
+        return;
+      }
+      lastAutoCheckpointAtRef.current = now;
+      saveAutoReplayCheckpoint(
+        {
+          symbol: marketSymbolRef.current,
+          timeframe: marketTimeframeRef.current,
+          cursorTime: st.cursorTime,
+          intervalMs: replaySpeedMsRef.current,
+          brokerSnapshot: replayBroker.getSnapshot(),
+        },
+        { notifyCloud: opts?.notifyCloud ?? !st.playing }
+      );
+    },
+    []
+  );
+
+  const handleSaveManualReplay = useCallback((customName?: string) => {
+    const st = replayStateRef.current;
+    if (!st.active || !st.cursorTime || !Number.isFinite(st.cursorTime)) return;
+    saveManualReplayRecord({
+      name: customName,
+      symbol: marketSymbolRef.current,
+      timeframe: marketTimeframeRef.current,
+      cursorTime: st.cursorTime,
+      intervalMs: replaySpeedMsRef.current,
+      brokerSnapshot: replayBroker.getSnapshot(),
+    });
+  }, []);
+
+  const handleResumeReplayRecord = useCallback(
+    async (record: ReplaySaveRecord) => {
+      const ws = wsRef.current;
+      if (!ws) return;
+      resumingReplayRef.current = true;
+      setReplayOpen(true);
+      setReplayPanelExpanded(true);
+      setPickingReplayCut(false);
+      setReplayNotice(null);
+      const nextSpeed = record.intervalMs > 0 ? record.intervalMs : 1000;
+      setReplaySpeedMs(nextSpeed);
+
+      try {
+        const targetSym = toFullTvSymbol(record.symbol);
+        const targetTf = record.timeframe || '5';
+        const activeCell = ws.active;
+        const curSym = toFullTvSymbol(activeCell?.symbol || marketSymbolRef.current);
+        const curTf = String(activeCell?.timeframe || marketTimeframeRef.current || '5');
+        let switchedMarket = false;
+
+        if (activeCell && (curSym !== targetSym || curTf !== targetTf)) {
+          switchedMarket = true;
+          setReplayLoading(true);
+          try {
+            clearReplayBarCache();
+            if (ws.replay.state.active) {
+              ws.replay.stop();
+            }
+            setReplayHistoryAnchor(record.cursorTime);
+            await activeCell.chart.setMarket({
+              symbol: targetSym,
+              timeframe: targetTf,
+              bars: 1500,
+              force: true,
+            });
+            await activeCell.chart.ready();
+            marketSymbolRef.current = targetSym;
+            marketTimeframeRef.current = targetTf;
+          } finally {
+            setReplayLoading(false);
+          }
+        }
+
+        await startReplayAtTimestamp(record.cursorTime, { trustLoadedBounds: switchedMarket });
+        replayBroker.restoreSnapshot(record.brokerSnapshot, {
+          symbol: targetSym,
+          cursorTime: record.cursorTime,
+        });
+        const latest = getLatestChartBar();
+        if (latest) {
+          setCurrentReplayBar(latest);
+        }
+        saveAutoReplayCheckpoint(
+          {
+            symbol: targetSym,
+            timeframe: targetTf,
+            cursorTime: record.cursorTime,
+            intervalMs: nextSpeed,
+            brokerSnapshot: replayBroker.getSnapshot(),
+          },
+          { notifyCloud: true }
+        );
+      } finally {
+        resumingReplayRef.current = false;
+      }
+    },
+    [startReplayAtTimestamp]
+  );
+
   const exitReplayMode = useCallback(async () => {
+    captureAutoCheckpoint({ force: true, notifyCloud: true });
     setPickingReplayCut(false);
     setReplayNotice(null);
     replayExtenderRef.current?.reset();
@@ -1606,6 +1734,45 @@ export function App() {
       setReplayHistoryAnchor(replayState.cursorTime);
     }
   }, [replayState.active, replayState.cursorTime]);
+
+  useEffect(() => {
+    if (!replayState.active || !replayState.cursorTime) return;
+    captureAutoCheckpoint({
+      force: !replayState.playing,
+      notifyCloud: !replayState.playing,
+    });
+  }, [
+    replayState.active,
+    replayState.cursorTime,
+    replayState.playing,
+    replaySpeedMs,
+    captureAutoCheckpoint,
+  ]);
+
+  useEffect(() => {
+    return replayBroker.subscribe(() => {
+      if (
+        resumingReplayRef.current ||
+        !replayStateRef.current.active ||
+        !replayStateRef.current.cursorTime
+      ) {
+        return;
+      }
+      captureAutoCheckpoint({ force: true, notifyCloud: true });
+    });
+  }, [captureAutoCheckpoint]);
+
+  useEffect(() => {
+    const onSaveBeforeExit = () => {
+      captureAutoCheckpoint({ force: true, notifyCloud: false });
+    };
+    window.addEventListener('beforeunload', onSaveBeforeExit);
+    window.addEventListener('pagehide', onSaveBeforeExit);
+    return () => {
+      window.removeEventListener('beforeunload', onSaveBeforeExit);
+      window.removeEventListener('pagehide', onSaveBeforeExit);
+    };
+  }, [captureAutoCheckpoint]);
 
   const toggleReplayMode = useCallback(() => {
     if (replayOpen) exitReplayMode();
@@ -1887,6 +2054,77 @@ export function App() {
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
 
+  const clearWorkspaceLocalStorage = useCallback((tabId: string) => {
+    if (typeof window === 'undefined' || !tabId) return;
+    const keys = [
+      `gzchart-mkt-${tabId}`,
+      `gzchart-vp-sync-init:gzchart-mkt-${tabId}`,
+      `dmcharts-mkt-${tabId}`,
+      `dmcharts-vp-sync-init:dmcharts-mkt-${tabId}`,
+    ];
+    for (const key of keys) {
+      try {
+        window.localStorage.removeItem(key);
+      } catch {
+        // ignore storage cleanup errors
+      }
+    }
+  }, []);
+
+  const handleAddWorkspaceTab = useCallback(
+    (customName?: string) => {
+      const cleaned = typeof customName === 'string' ? customName.trim().slice(0, 32) : '';
+      const existingNames = new Set(tabs.map((t) => t.name));
+      let nextName = cleaned;
+      if (!nextName) {
+        let num = tabs.length + 1;
+        while (existingNames.has(`Workspace ${num}`)) {
+          num += 1;
+        }
+        nextName = `Workspace ${num}`;
+      }
+      const id = `ws-${Date.now()}`;
+      const inheritSymbol = marketInfo.symbol || activeTab?.symbol || 'BINANCE:BTCUSDT.P';
+      const inheritTimeframe = marketInfo.timeframe || activeTab?.timeframe || '5';
+      setTabs((prev) => [
+        ...prev,
+        { id, name: nextName, symbol: inheritSymbol, timeframe: inheritTimeframe },
+      ]);
+      setActiveTabId(id);
+    },
+    [tabs, marketInfo.symbol, marketInfo.timeframe, activeTab]
+  );
+
+  const handleRenameWorkspaceTab = useCallback((id: string, rawName: string) => {
+    const nextName = rawName.trim().slice(0, 32);
+    if (!nextName) return;
+    setTabs((prev) =>
+      prev.map((t) => (t.id === id && t.name !== nextName ? { ...t, name: nextName } : t))
+    );
+  }, []);
+
+  const handleCloseWorkspaceTab = useCallback(
+    (id: string) => {
+      if (tabs.length <= 1) return;
+      const idx = tabs.findIndex((t) => t.id === id);
+      if (idx === -1) return;
+      if (activeTabId === id) {
+        suppressSyncedVelaStorageWrites(800);
+      }
+      const next = tabs.filter((t) => t.id !== id);
+      if (activeTabId === id && next.length > 0) {
+        const fallback = next[Math.min(idx, next.length - 1)] ?? next[0];
+        setActiveTabId(fallback.id);
+      }
+      setTabs(next);
+      clearWorkspaceLocalStorage(id);
+      window.setTimeout(() => {
+        clearWorkspaceLocalStorage(id);
+      }, 120);
+    },
+    [tabs, activeTabId, clearWorkspaceLocalStorage]
+  );
+
   return (
     <div className={`of-app-root${isFullscreen ? ' of-app-root--fullscreen' : ''}`}>
       {!isFullscreen && (
@@ -1923,19 +2161,9 @@ export function App() {
           replayOpen={replayOpen}
           historicalActive={Boolean(historicalStatus)}
           onSelectTab={setActiveTabId}
-          onAddTab={() => {
-            const idx = tabs.length + 1;
-            const id = `ws-${Date.now()}`;
-            setTabs((t) => [...t, { id, name: `Workspace ${idx}`, symbol: 'BINANCE:BTCUSDT.P', timeframe: '5' }]);
-            setActiveTabId(id);
-          }}
-          onCloseTab={(id) => {
-            setTabs((prev) => {
-              const next = prev.filter((t) => t.id !== id);
-              if (activeTabId === id && next.length > 0) setActiveTabId(next[0].id);
-              return next;
-            });
-          }}
+          onAddTab={handleAddWorkspaceTab}
+          onRenameTab={handleRenameWorkspaceTab}
+          onCloseTab={handleCloseWorkspaceTab}
           onToggleCollapse={() => setStripCollapsed((c) => !c)}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           onToggleFootprint={toggleFootprint}
@@ -1997,6 +2225,8 @@ export function App() {
               intervalMs={replayState.playing ? replayState.intervalMs : replaySpeedMs}
               currentPrice={currentReplayBar?.close ?? marketInfo.lastPrice}
               panelExpanded={replayPanelExpanded}
+              autoCheckpoint={replaySaves.autoCheckpoint}
+              manualSaves={replaySaves.manualSaves}
               onTogglePickCut={() => setPickingReplayCut((p) => !p)}
               onQuickStart={handleQuickStartReplay}
               onJumpToDate={handleJumpToDate}
@@ -2005,6 +2235,13 @@ export function App() {
               onStep={handleStepReplay}
               onChangeSpeed={handleChangeReplaySpeed}
               onTogglePanel={() => setReplayPanelExpanded((e) => !e)}
+              onResumeRecord={(rec) => {
+                void handleResumeReplayRecord(rec);
+              }}
+              onSaveManualRecord={handleSaveManualReplay}
+              onRenameManualRecord={renameManualReplayRecord}
+              onDeleteManualRecord={deleteManualReplayRecord}
+              onClearAutoCheckpoint={clearAutoReplayCheckpoint}
               onExitReplay={() => {
                 void exitReplayMode();
               }}

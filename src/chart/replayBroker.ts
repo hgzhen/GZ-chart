@@ -178,6 +178,108 @@ function validateSlTp(
   return null;
 }
 
+export function sanitizeBrokerSnapshot(raw: unknown): ReplayBrokerSnapshot {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<ReplayBrokerSnapshot>) : {};
+  let config: ReplayAccountConfig = { ...DEFAULT_CONFIG };
+  if (obj.config && typeof obj.config === 'object') {
+    const c = obj.config;
+    config = {
+      initialBalance:
+        typeof c.initialBalance === 'number' && Number.isFinite(c.initialBalance) && c.initialBalance > 0
+          ? c.initialBalance
+          : DEFAULT_CONFIG.initialBalance,
+      feeRatePct:
+        typeof c.feeRatePct === 'number' && Number.isFinite(c.feeRatePct) && c.feeRatePct >= 0
+          ? c.feeRatePct
+          : DEFAULT_CONFIG.feeRatePct,
+      sizingMode: c.sizingMode === 'riskPct' ? 'riskPct' : 'qty',
+      defaultQty:
+        typeof c.defaultQty === 'number' && Number.isFinite(c.defaultQty) && c.defaultQty > 0
+          ? c.defaultQty
+          : DEFAULT_CONFIG.defaultQty,
+      defaultRiskPct:
+        typeof c.defaultRiskPct === 'number' && Number.isFinite(c.defaultRiskPct) && c.defaultRiskPct > 0
+          ? c.defaultRiskPct
+          : DEFAULT_CONFIG.defaultRiskPct,
+    };
+  }
+
+  const balance =
+    typeof obj.balance === 'number' && Number.isFinite(obj.balance)
+      ? obj.balance
+      : config.initialBalance;
+
+  const positions = Array.isArray(obj.positions)
+    ? obj.positions
+        .filter(
+          (p): p is ReplayPosition =>
+            Boolean(
+              p &&
+                typeof p === 'object' &&
+                typeof p.id === 'string' &&
+                typeof p.qty === 'number' &&
+                Number.isFinite(p.qty) &&
+                p.qty > 0
+            )
+        )
+        .map((p) => ({ ...p }))
+    : [];
+
+  const pendingOrders = Array.isArray(obj.pendingOrders)
+    ? obj.pendingOrders
+        .filter(
+          (o): o is ReplayPendingOrder =>
+            Boolean(
+              o &&
+                typeof o === 'object' &&
+                typeof o.id === 'string' &&
+                typeof o.qty === 'number' &&
+                Number.isFinite(o.qty) &&
+                o.qty > 0
+            )
+        )
+        .map((o) => ({ ...o }))
+    : [];
+
+  const validReasons = new Set<ExitReason>(['TP', 'SL', 'Manual', 'Partial', 'Reverse', 'CloseAll']);
+  const closedTrades = Array.isArray(obj.closedTrades)
+    ? obj.closedTrades
+        .filter(
+          (t): t is ReplayClosedTrade =>
+            Boolean(t && typeof t === 'object' && typeof t.id === 'string' && validReasons.has(t.exitReason))
+        )
+        .map((t) => ({ ...t }))
+    : [];
+
+  const lastMarkPriceBySymbol: Record<string, number> = {};
+  if (obj.lastMarkPriceBySymbol && typeof obj.lastMarkPriceBySymbol === 'object') {
+    for (const [k, v] of Object.entries(obj.lastMarkPriceBySymbol)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        lastMarkPriceBySymbol[k] = v;
+      }
+    }
+  }
+
+  const lastBarTimeBySymbol: Record<string, number> = {};
+  if (obj.lastBarTimeBySymbol && typeof obj.lastBarTimeBySymbol === 'object') {
+    for (const [k, v] of Object.entries(obj.lastBarTimeBySymbol)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        lastBarTimeBySymbol[k] = v;
+      }
+    }
+  }
+
+  return {
+    config,
+    balance,
+    positions,
+    pendingOrders,
+    closedTrades,
+    lastMarkPriceBySymbol,
+    lastBarTimeBySymbol,
+  };
+}
+
 class ReplayBrokerStore {
   private config: ReplayAccountConfig = { ...DEFAULT_CONFIG };
   private balance = DEFAULT_CONFIG.initialBalance;
@@ -199,55 +301,14 @@ class ReplayBrokerStore {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<ReplayBrokerSnapshot> | null;
-      if (!parsed || typeof parsed !== 'object') return;
-      if (parsed.config && typeof parsed.config === 'object') {
-        const c = parsed.config;
-        this.config = {
-          initialBalance:
-            typeof c.initialBalance === 'number' && Number.isFinite(c.initialBalance) && c.initialBalance > 0
-              ? c.initialBalance
-              : DEFAULT_CONFIG.initialBalance,
-          feeRatePct:
-            typeof c.feeRatePct === 'number' && Number.isFinite(c.feeRatePct) && c.feeRatePct >= 0
-              ? c.feeRatePct
-              : DEFAULT_CONFIG.feeRatePct,
-          sizingMode: c.sizingMode === 'riskPct' ? 'riskPct' : 'qty',
-          defaultQty:
-            typeof c.defaultQty === 'number' && Number.isFinite(c.defaultQty) && c.defaultQty > 0
-              ? c.defaultQty
-              : DEFAULT_CONFIG.defaultQty,
-          defaultRiskPct:
-            typeof c.defaultRiskPct === 'number' && Number.isFinite(c.defaultRiskPct) && c.defaultRiskPct > 0
-              ? c.defaultRiskPct
-              : DEFAULT_CONFIG.defaultRiskPct,
-        };
-      }
-      if (typeof parsed.balance === 'number' && Number.isFinite(parsed.balance)) {
-        this.balance = parsed.balance;
-      } else {
-        this.balance = this.config.initialBalance;
-      }
-      if (Array.isArray(parsed.positions)) {
-        this.positions = parsed.positions.filter(
-          (p): p is ReplayPosition =>
-            Boolean(p && typeof p === 'object' && typeof p.id === 'string' && typeof p.qty === 'number' && p.qty > 0)
-        );
-      }
-      if (Array.isArray(parsed.pendingOrders)) this.pendingOrders = parsed.pendingOrders;
-      if (Array.isArray(parsed.closedTrades)) {
-        const validReasons = new Set<ExitReason>(['TP', 'SL', 'Manual', 'Partial', 'Reverse', 'CloseAll']);
-        this.closedTrades = parsed.closedTrades.filter(
-          (t): t is ReplayClosedTrade =>
-            Boolean(t && typeof t === 'object' && typeof t.id === 'string' && validReasons.has(t.exitReason))
-        );
-      }
-      if (parsed.lastMarkPriceBySymbol && typeof parsed.lastMarkPriceBySymbol === 'object') {
-        this.lastMarkPriceBySymbol = { ...parsed.lastMarkPriceBySymbol };
-      }
-      if (parsed.lastBarTimeBySymbol && typeof parsed.lastBarTimeBySymbol === 'object') {
-        this.lastBarTimeBySymbol = { ...parsed.lastBarTimeBySymbol };
-      }
+      const clean = sanitizeBrokerSnapshot(JSON.parse(raw));
+      this.config = clean.config;
+      this.balance = clean.balance;
+      this.positions = [...clean.positions];
+      this.pendingOrders = [...clean.pendingOrders];
+      this.closedTrades = [...clean.closedTrades];
+      this.lastMarkPriceBySymbol = { ...clean.lastMarkPriceBySymbol };
+      this.lastBarTimeBySymbol = { ...clean.lastBarTimeBySymbol };
     } catch {
       // ignore corrupted storage
     }
@@ -928,6 +989,29 @@ class ReplayBrokerStore {
     this.pendingOrders = [];
     this.closedTrades = [];
     this.lastProcessedBarKey = null;
+    this.emit();
+  }
+
+  restoreSnapshot(
+    snapshot: ReplayBrokerSnapshot,
+    opts?: { symbol?: string; cursorTime?: number }
+  ): void {
+    const clean = sanitizeBrokerSnapshot(snapshot);
+    this.config = clean.config;
+    this.balance = clean.balance;
+    this.positions = [...clean.positions];
+    this.pendingOrders = [...clean.pendingOrders];
+    this.closedTrades = [...clean.closedTrades];
+    this.lastMarkPriceBySymbol = { ...clean.lastMarkPriceBySymbol };
+    this.lastBarTimeBySymbol = { ...clean.lastBarTimeBySymbol };
+
+    const normSym = opts?.symbol ? normalizeBrokerSymbol(opts.symbol) : '';
+    const curTime = opts?.cursorTime;
+    this.lastProcessedBarKey =
+      normSym && typeof curTime === 'number' && Number.isFinite(curTime) && curTime > 0
+        ? `${normSym}:${curTime}`
+        : null;
+
     this.emit();
   }
 

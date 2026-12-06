@@ -65,6 +65,7 @@ const EXACT_SYNC_KEYS = new Set([
   'gzchart-chart-templates-v1',
   'gzchart-alerts-v1',
   'gzchart-replay-broker-v1',
+  'gzchart-replay-saves-v1',
   'gzchart-dpop-pos-v1',
 ]);
 
