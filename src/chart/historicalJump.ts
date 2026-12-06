@@ -35,6 +35,19 @@ interface CellHistoricalState {
   highlightDismissed?: boolean;
 }
 
+interface CellBackfillMeta {
+  marketKey: string;
+  reachedGenesis: boolean;
+  capNotified: boolean;
+  genesisNotified: boolean;
+  rateLimitUntilMs: number;
+}
+
+const EDGE_THRESHOLD_BARS = 80;
+const LEFT_BACKFILL_CHUNK_BARS = 1000;
+const MAX_BACKFILL_BARS = 20_000;
+const MAX_CHUNKS_PER_GESTURE = 4;
+
 export interface ActiveHistoricalStatus {
   cellId: string;
   symbol: string;
@@ -214,6 +227,8 @@ export function createHistoricalJumpManager(
   }
 ): HistoricalJumpManager {
   const historicalCells = new Map<string, CellHistoricalState>();
+  const backfillMeta = new Map<string, CellBackfillMeta>();
+  const loadingPills = new Map<string, HTMLElement>();
   const boundCellUnsubs = new Map<string, () => void>();
   const extendTimers = new Map<string, number>();
   const peerSyncTimers = new Map<string, number>();
@@ -222,6 +237,54 @@ export function createHistoricalJumpManager(
   const jumpSuppressMarketEvt = new Set<string>();
   let suppressViewportPropagation = false;
   let disposed = false;
+
+  const marketKeyOf = (cell: ReturnType<VelaWorkspace['cells']>[number]): string =>
+    `${cell.symbol || ''}|${cell.timeframe || ''}`;
+
+  const getOrResetMeta = (cell: ReturnType<VelaWorkspace['cells']>[number]): CellBackfillMeta => {
+    const key = marketKeyOf(cell);
+    const existing = backfillMeta.get(cell.id);
+    if (existing && existing.marketKey === key) return existing;
+    const fresh: CellBackfillMeta = {
+      marketKey: key,
+      reachedGenesis: false,
+      capNotified: false,
+      genesisNotified: false,
+      rateLimitUntilMs: 0,
+    };
+    backfillMeta.set(cell.id, fresh);
+    return fresh;
+  };
+
+  const removeLoadingPill = (cellId: string) => {
+    const existing = loadingPills.get(cellId);
+    if (existing) {
+      existing.remove();
+      loadingPills.delete(cellId);
+    }
+  };
+
+  const setCellLoadingPill = (cell: ReturnType<VelaWorkspace['cells']>[number], visible: boolean) => {
+    if (!visible) {
+      removeLoadingPill(cell.id);
+      return;
+    }
+    if (loadingPills.has(cell.id)) return;
+    if (window.getComputedStyle(cell.host).position === 'static') {
+      cell.host.style.position = 'relative';
+    }
+    const pill = document.createElement('div');
+    pill.className = 'gz-history-loading-pill';
+    pill.setAttribute('data-testid', 'gz-history-loading-pill');
+    const dot = document.createElement('span');
+    dot.className = 'gz-history-loading-dot';
+    const label = document.createElement('span');
+    label.textContent = '加载更早历史…';
+    pill.appendChild(dot);
+    pill.appendChild(label);
+    cell.host.appendChild(pill);
+    loadingPills.set(cell.id, pill);
+  };
 
   const getCells = () =>
     typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
@@ -273,10 +336,142 @@ export function createHistoricalJumpManager(
     });
   };
 
+  const extendCellLeft = async (
+    cellId: string,
+    opts?: { targetFromMs?: number; silentCapToast?: boolean }
+  ): Promise<boolean> => {
+    if (disposed || extendInFlight.has(cellId)) return false;
+
+    const cell = getCells().find((c) => c.id === cellId);
+    if (!cell) return false;
+    const ctrl = getOrchestrator(cell);
+    if (!ctrl || ctrl.rawBars.length === 0) return false;
+
+    const meta = getOrResetMeta(cell);
+    const histState = historicalCells.get(cellId);
+    const blockedUntil = Math.max(meta.rateLimitUntilMs, histState?.rateLimitUntilMs ?? 0);
+    if (Date.now() < blockedUntil) return false;
+    if (meta.reachedGenesis || histState?.reachedGenesis) return false;
+
+    const needsMoreLeft = (rawBars: readonly OHLCV[]): boolean => {
+      if (rawBars.length === 0) return false;
+      const range = cell.chart.getVisibleRange();
+      const wantFrom =
+        opts?.targetFromMs != null
+          ? range
+            ? Math.min(opts.targetFromMs, range.from)
+            : opts.targetFromMs
+          : range?.from;
+      if (wantFrom == null) return false;
+      const leftVisIdx = findIndexAtOrAfter(rawBars, wantFrom);
+      return wantFrom <= rawBars[0].time || leftVisIdx <= EDGE_THRESHOLD_BARS;
+    };
+
+    if (!needsMoreLeft(ctrl.rawBars)) return false;
+
+    if (ctrl.rawBars.length >= MAX_BACKFILL_BARS) {
+      if (!meta.capNotified && !opts?.silentCapToast) {
+        meta.capNotified = true;
+        showToast('已加载 20,000 根历史K线（单窗格上限），查看更早时间请按 Alt+G 跳转', 'info');
+      }
+      return false;
+    }
+
+    extendInFlight.add(cellId);
+    setCellLoadingPill(cell, true);
+    if (histState) {
+      histState.extending = true;
+      emitStatus();
+    }
+
+    const startKey = marketKeyOf(cell);
+    const startReplay = Boolean(ws.replay?.state?.active);
+    const startHist = Boolean(histState);
+    let addedAny = false;
+
+    try {
+      for (let chunk = 0; chunk < MAX_CHUNKS_PER_GESTURE; chunk += 1) {
+        if (disposed || ctrl.rawBars.length >= MAX_BACKFILL_BARS || !needsMoreLeft(ctrl.rawBars)) {
+          break;
+        }
+        const oldestTime = ctrl.rawBars[0].time;
+        const remainingAllowance = MAX_BACKFILL_BARS - ctrl.rawBars.length;
+        const reqBars = Math.min(LEFT_BACKFILL_CHUNK_BARS, remainingAllowance);
+        const res = await fetchOlderHistoricalBars(
+          cell.symbol || 'BINANCE:BTCUSDT.P',
+          cell.timeframe || '5',
+          oldestTime,
+          reqBars
+        );
+        if (
+          disposed ||
+          marketKeyOf(cell) !== startKey ||
+          Boolean(ws.replay?.state?.active) !== startReplay ||
+          historicalCells.has(cellId) !== startHist
+        ) {
+          break;
+        }
+
+        if (res.rateLimited) {
+          meta.rateLimitUntilMs = Math.max(meta.rateLimitUntilMs, res.rateLimited.blockedUntil);
+          if (histState) {
+            histState.rateLimitUntilMs = meta.rateLimitUntilMs;
+          }
+          showToast(res.rateLimited.message, 'info');
+          break;
+        }
+
+        if (res.failed) {
+          break;
+        }
+
+        const curOldest = ctrl.rawBars[0]?.time ?? oldestTime;
+        const freshOlder = res.bars.filter((b) => b.time < curOldest);
+        if (freshOlder.length > 0) {
+          ctrl.setBarSeries([...freshOlder, ...ctrl.rawBars], { preserveView: true });
+          ctrl.notifySessionsBars?.(startHist ? 'backfill' : 'complete');
+          addedAny = true;
+
+          if (ctrl.rawBars.length >= MAX_BACKFILL_BARS) {
+            if (!meta.capNotified && !opts?.silentCapToast) {
+              meta.capNotified = true;
+              showToast('已加载 20,000 根历史K线（单窗格上限），查看更早时间请按 Alt+G 跳转', 'info');
+            }
+            break;
+          }
+        } else if (res.exhausted) {
+          meta.reachedGenesis = true;
+          if (histState) {
+            histState.reachedGenesis = true;
+          }
+          if (!meta.genesisNotified && !opts?.silentCapToast) {
+            meta.genesisNotified = true;
+            showToast('已加载至该品种最早历史数据', 'info');
+          }
+          break;
+        } else {
+          break;
+        }
+      }
+      return addedAny;
+    } finally {
+      extendInFlight.delete(cellId);
+      removeLoadingPill(cellId);
+      const latestState = historicalCells.get(cellId);
+      if (latestState) {
+        latestState.extending = false;
+      }
+      emitStatus();
+    }
+  };
+
   const checkEdgeExtend = async (cellId: string) => {
     if (disposed || extendInFlight.has(cellId)) return;
+
+    await extendCellLeft(cellId);
+
     const st = historicalCells.get(cellId);
-    if (!st) return;
+    if (!st || disposed || extendInFlight.has(cellId)) return;
     if (ws.replay?.state?.active) return;
 
     const cell = getCells().find((c) => c.id === cellId);
@@ -287,63 +482,37 @@ export function createHistoricalJumpManager(
     const range = cell.chart.getVisibleRange();
     if (!range) return;
 
-    const now = Date.now();
-    if (now < st.rateLimitUntilMs) return;
+    if (Date.now() < st.rateLimitUntilMs) return;
 
     const raw = ctrl.rawBars;
-    const leftVisIdx = findIndexAtOrAfter(raw, range.from);
     const rightVisIdx = findIndexAtOrBefore(raw, range.to);
-    const EDGE_THRESHOLD_BARS = 80;
-
-    const needLeft = leftVisIdx <= EDGE_THRESHOLD_BARS && !st.reachedGenesis;
     const needRight =
       rightVisIdx >= 0 && raw.length - 1 - rightVisIdx <= EDGE_THRESHOLD_BARS && !st.caughtUpToLive;
 
-    if (!needLeft && !needRight) return;
+    if (!needRight) return;
 
     extendInFlight.add(cellId);
     st.extending = true;
     emitStatus();
 
     try {
-      if (needLeft) {
-        const oldestTime = ctrl.rawBars[0].time;
-        const res = await fetchOlderHistoricalBars(st.symbol, st.timeframe, oldestTime, 750);
-        if (disposed || !historicalCells.has(cellId)) return;
-        if (res.rateLimited) {
-          st.rateLimitUntilMs = Math.max(st.rateLimitUntilMs, res.rateLimited.blockedUntil);
-          showToast(res.rateLimited.message, 'info');
-          return;
-        }
-        const curOldest = ctrl.rawBars[0]?.time ?? oldestTime;
-        const freshOlder = res.bars.filter((b) => b.time < curOldest);
-        if (freshOlder.length > 0) {
-          ctrl.setBarSeries([...freshOlder, ...ctrl.rawBars], { preserveView: true });
-          ctrl.notifySessionsBars?.('backfill');
-        } else if (res.exhausted) {
-          st.reachedGenesis = true;
-        }
+      const newestTime = ctrl.rawBars[ctrl.rawBars.length - 1].time;
+      const res = await fetchNewerHistoricalBars(st.symbol, st.timeframe, newestTime, 750);
+      if (disposed || !historicalCells.has(cellId)) return;
+      if (res.rateLimited) {
+        st.rateLimitUntilMs = Math.max(st.rateLimitUntilMs, res.rateLimited.blockedUntil);
+        showToast(res.rateLimited.message, 'info');
+        return;
       }
-
-      if (needRight && historicalCells.has(cellId)) {
-        const newestTime = ctrl.rawBars[ctrl.rawBars.length - 1].time;
-        const res = await fetchNewerHistoricalBars(st.symbol, st.timeframe, newestTime, 750);
-        if (disposed || !historicalCells.has(cellId)) return;
-        if (res.rateLimited) {
-          st.rateLimitUntilMs = Math.max(st.rateLimitUntilMs, res.rateLimited.blockedUntil);
-          showToast(res.rateLimited.message, 'info');
-          return;
-        }
-        const curNewest = ctrl.rawBars[ctrl.rawBars.length - 1]?.time ?? newestTime;
-        const freshNewer = res.bars.filter((b) => b.time > curNewest);
-        if (freshNewer.length > 0) {
-          ctrl.setBarSeries([...ctrl.rawBars, ...freshNewer], { preserveView: true });
-          ctrl.notifySessionsBars?.('backfill');
-        }
-        if (res.caughtUp) {
-          st.caughtUpToLive = true;
-          showToast('已续载至最新实时行情时间范围，点击“回到最新”可恢复实时推送', 'info');
-        }
+      const curNewest = ctrl.rawBars[ctrl.rawBars.length - 1]?.time ?? newestTime;
+      const freshNewer = res.bars.filter((b) => b.time > curNewest);
+      if (freshNewer.length > 0) {
+        ctrl.setBarSeries([...ctrl.rawBars, ...freshNewer], { preserveView: true });
+        ctrl.notifySessionsBars?.('backfill');
+      }
+      if (res.caughtUp) {
+        st.caughtUpToLive = true;
+        showToast('已续载至最新实时行情时间范围，点击“回到最新”可恢复实时推送', 'info');
       }
     } finally {
       extendInFlight.delete(cellId);
@@ -373,6 +542,8 @@ export function createHistoricalJumpManager(
     const cell = getCells().find((c) => c.id === cellId);
     const st = historicalCells.get(cellId);
     historicalCells.delete(cellId);
+    backfillMeta.delete(cellId);
+    removeLoadingPill(cellId);
     setJumpHighlight(cellId, null);
     emitStatus();
 
@@ -422,9 +593,33 @@ export function createHistoricalJumpManager(
           return;
         }
 
+        if (!historicalCells.has(originId) && !historicalCells.has(peer.id)) {
+          if (range.from < peerFirst + EDGE_THRESHOLD_BARS * peerStep) {
+            peerSyncInFlight.add(peer.id);
+            try {
+              await extendCellLeft(peer.id, {
+                targetFromMs: range.from,
+                silentCapToast: true,
+              });
+              if (disposed) return;
+              const updatedFirst = peerCtrl.rawBars[0]?.time ?? peerFirst;
+              if (updatedFirst <= range.to) {
+                withSyncSuppressed(() => {
+                  peer.chart.setVisibleRange(range);
+                });
+                return;
+              }
+            } finally {
+              peerSyncInFlight.delete(peer.id);
+            }
+          }
+        }
+
+        const latestFirst = peerCtrl.rawBars[0]?.time ?? peerFirst;
+        const latestLast = peerCtrl.rawBars[peerCtrl.rawBars.length - 1]?.time ?? peerLast;
         const missingHistory =
-          mid < peerFirst - 2 * peerStep ||
-          (!nearLiveNow && (range.from < peerFirst - 25 * peerStep || range.to > peerLast + 25 * peerStep));
+          mid < latestFirst - 2 * peerStep ||
+          (!nearLiveNow && (range.from < latestFirst - 25 * peerStep || range.to > latestLast + 25 * peerStep));
 
         if (!missingHistory) return;
 
@@ -449,15 +644,13 @@ export function createHistoricalJumpManager(
     const uViewport = cell.chart.on('viewport:changed', (range) => {
       if (disposed) return;
 
-      if (historicalCells.has(cell.id)) {
-        const prevTimer = extendTimers.get(cell.id);
-        if (prevTimer !== undefined) window.clearTimeout(prevTimer);
-        const t = window.setTimeout(() => {
-          extendTimers.delete(cell.id);
-          void checkEdgeExtend(cell.id);
-        }, 180);
-        extendTimers.set(cell.id, t);
-      }
+      const prevTimer = extendTimers.get(cell.id);
+      if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+      const t = window.setTimeout(() => {
+        extendTimers.delete(cell.id);
+        void checkEdgeExtend(cell.id);
+      }, 140);
+      extendTimers.set(cell.id, t);
 
       if (
         !suppressViewportPropagation &&
@@ -477,6 +670,8 @@ export function createHistoricalJumpManager(
 
     const uMarket = cell.chart.on('market:changed', ({ symbol, timeframe, prev }) => {
       if (disposed) return;
+      backfillMeta.delete(cell.id);
+      removeLoadingPill(cell.id);
       if (jumpSuppressMarketEvt.has(cell.id)) return;
       const st = historicalCells.get(cell.id);
       if (!st) {
@@ -525,6 +720,8 @@ export function createHistoricalJumpManager(
         unsub();
         boundCellUnsubs.delete(id);
         historicalCells.delete(id);
+        backfillMeta.delete(id);
+        removeLoadingPill(id);
         setJumpHighlight(id, null);
       }
     }
@@ -762,6 +959,13 @@ export function createHistoricalJumpManager(
     emitStatus();
   });
 
+  const unsubReplayStart = ws.replay?.on?.('replay:start', () => {
+    backfillMeta.clear();
+  });
+  const unsubReplayEnd = ws.replay?.on?.('replay:end', () => {
+    backfillMeta.clear();
+  });
+
   // Also hook ws.sync.set so toggling "时间（平移与缩放）" ON immediately fetches & aligns follower cells
   const syncApi = ws.sync as { set: (kind: 'symbol' | 'timeframe' | 'crosshair' | 'style' | 'drawings' | 'viewport', setting: boolean | Record<string, string> | undefined) => void };
   const origSyncSet = syncApi.set.bind(ws.sync);
@@ -871,6 +1075,10 @@ export function createHistoricalJumpManager(
         setJumpHighlight(id, null);
       }
       historicalCells.clear();
+      backfillMeta.clear();
+      for (const id of [...loadingPills.keys()]) {
+        removeLoadingPill(id);
+      }
       emitStatus();
     },
 
@@ -897,6 +1105,8 @@ export function createHistoricalJumpManager(
       syncApi.set = origSyncSet;
       unsubActive?.();
       unsubLayout?.();
+      unsubReplayStart?.();
+      unsubReplayEnd?.();
       for (const timer of extendTimers.values()) {
         window.clearTimeout(timer);
       }
@@ -913,6 +1123,10 @@ export function createHistoricalJumpManager(
         setJumpHighlight(id, null);
       }
       historicalCells.clear();
+      backfillMeta.clear();
+      for (const id of [...loadingPills.keys()]) {
+        removeLoadingPill(id);
+      }
     },
   };
 }

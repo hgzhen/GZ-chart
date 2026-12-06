@@ -786,64 +786,57 @@ export async function fetchOlderHistoricalBars(
   symbol: string,
   timeframe: string,
   beforeTimeMs: number,
-  targetBars = 750
+  targetBars = 1000
 ): Promise<{
   bars: OHLCV[];
   exhausted: boolean;
+  failed?: boolean;
   rateLimited?: MarketRateLimitEvent;
 }> {
   const fullSym = toFullTvSymbol(symbol);
   const tvTf = normalizeTf(timeframe);
-  const stepMs = tfMs(tvTf);
-  const isBinance = fullSym.startsWith('BINANCE:');
-  const gapFactor = isBinance ? 1.05 : stepMs >= 3_600_000 ? 1.7 : 1.55;
-  const toMs = beforeTimeMs - Math.max(1000, Math.floor(stepMs * 0.5));
-  if (toMs <= 0) {
+  const toMs = Math.floor(beforeTimeMs) - 1000;
+  if (!fullSym || toMs <= 0) {
     return { bars: [], exhausted: true };
   }
 
-  let lookbackMs = isBinance
-    ? Math.max(stepMs * 60, targetBars * stepMs * gapFactor)
-    : Math.max(5 * 86_400_000, targetBars * stepMs * gapFactor);
+  const reqCount = Math.min(Math.max(1, Math.floor(targetBars) + 2), 15000);
+  const params = new URLSearchParams({
+    symbol: fullSym,
+    timeframe: tvTf,
+    to: String(Math.floor(toMs / 1000)),
+    count: String(reqCount),
+  });
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const fromMs = Math.max(0, beforeTimeMs - lookbackMs);
-    const params = new URLSearchParams({
-      symbol: fullSym,
-      timeframe: tvTf,
-      from: String(Math.floor(fromMs / 1000)),
-      to: String(Math.floor(toMs / 1000)),
-    });
+  try {
     const res = await fetch(`/api/market/candles?${params.toString()}`);
     if (res.status === 429) {
       const rateLimited = await parseRateLimitResponse(res);
       return { bars: [], exhausted: false, rateLimited };
     }
     if (!res.ok) {
-      return { bars: [], exhausted: false };
+      return { bars: [], exhausted: false, failed: true };
     }
     const json = (await res.json()) as { bars?: OHLCV[] };
-    const bars = Array.isArray(json.bars)
-      ? json.bars.filter((b) => b && Number.isFinite(b.time) && b.time < beforeTimeMs)
-      : [];
-    if (bars.length > 0) {
-      return {
-        bars: bars.length > targetBars ? bars.slice(-targetBars) : bars,
-        exhausted: false,
-      };
+    const byTime = new Map<number, OHLCV>();
+    if (Array.isArray(json.bars)) {
+      for (const b of json.bars) {
+        if (b && Number.isFinite(b.time) && b.time < beforeTimeMs) {
+          byTime.set(b.time, b);
+        }
+      }
     }
-    if (fromMs <= 0) {
+    const sorted = [...byTime.values()].sort((a, b) => a.time - b.time);
+    if (sorted.length === 0) {
       return { bars: [], exhausted: true };
     }
-    if (isBinance) {
-      // Binance returns empty array once before listing/genesis date
-      lookbackMs *= 2;
-    } else {
-      lookbackMs += 10 * 86_400_000;
-    }
+    return {
+      bars: sorted.length > targetBars ? sorted.slice(-targetBars) : sorted,
+      exhausted: false,
+    };
+  } catch {
+    return { bars: [], exhausted: false, failed: true };
   }
-
-  return { bars: [], exhausted: true };
 }
 
 export async function fetchNewerHistoricalBars(
