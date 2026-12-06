@@ -8,6 +8,17 @@ const SSE_HEARTBEAT_MS = 25_000;
 
 /** @type {Map<string, Set<{ res: import('node:http').ServerResponse; cleanup: () => void }>>} */
 const syncSubscribers = new Map();
+/** @type {Set<(uid: string, state: any) => void>} */
+const syncUpdateListeners = new Set();
+
+export function onSyncStateUpdated(listener) {
+  if (typeof listener === 'function') {
+    syncUpdateListeners.add(listener);
+  }
+  return () => {
+    syncUpdateListeners.delete(listener);
+  };
+}
 
 function writeSseEvent(res, eventName, payloadObj) {
   if (!res || res.writableEnded || res.destroyed) return false;
@@ -279,6 +290,13 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
       deviceId,
       clientHash,
     });
+    for (const listener of syncUpdateListeners) {
+      try {
+        listener(user.id, nextRecord.state);
+      } catch {
+        // ignore listener errors
+      }
+    }
 
     sendSyncJson(res, 200, {
       ok: true,
@@ -289,5 +307,129 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
   }
 
   sendSyncJson(res, 404, { error: 'Unknown sync endpoint' });
+  return true;
+}
+
+export function listSyncedUserIds() {
+  const dir = getSyncDir();
+  try {
+    const files = fs.readdirSync(dir);
+    const out = [];
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue;
+      if (file.endsWith('.prev.json') || file.includes('.tmp')) continue;
+      const uid = file.slice(0, -'.json'.length);
+      if (uid) out.push(uid);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function readUserSyncedAlerts(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return null;
+  const { current } = getSyncPaths(cleanUid);
+  const record = readSyncFile(current);
+  const storage = record?.state?.storage;
+  if (!storage || typeof storage !== 'object') return null;
+  const rawJson = storage['gzchart-alerts-v1'] || storage['dmcharts-alerts-v1'];
+  if (typeof rawJson !== 'string' || !rawJson) {
+    return {
+      updatedAt: Number(record?.updatedAt || 0),
+      alerts: [],
+      logs: [],
+    };
+  }
+  try {
+    const parsed = JSON.parse(rawJson);
+    return {
+      updatedAt: Number(record?.updatedAt || 0),
+      alerts: Array.isArray(parsed?.alerts) ? parsed.alerts : [],
+      logs: Array.isArray(parsed?.logs) ? parsed.logs : [],
+    };
+  } catch {
+    return {
+      updatedAt: Number(record?.updatedAt || 0),
+      alerts: [],
+      logs: [],
+    };
+  }
+}
+
+export function applyServerAlertTriggerToSync(uid, updatedAlert, logEntry) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !updatedAlert) return false;
+  const { current } = getSyncPaths(cleanUid);
+  const record = readSyncFile(current);
+  if (!record || !record.state || typeof record.state.storage !== 'object') {
+    return false;
+  }
+
+  const storage = { ...record.state.storage };
+  const rawJson = storage['gzchart-alerts-v1'] || storage['dmcharts-alerts-v1'];
+  let parsed = { alerts: [], logs: [] };
+  if (typeof rawJson === 'string' && rawJson) {
+    try {
+      const obj = JSON.parse(rawJson);
+      if (obj && typeof obj === 'object') {
+        parsed = {
+          alerts: Array.isArray(obj.alerts) ? obj.alerts : [],
+          logs: Array.isArray(obj.logs) ? obj.logs : [],
+        };
+      }
+    } catch {
+      parsed = { alerts: [], logs: [] };
+    }
+  }
+
+  let matched = false;
+  const nextAlerts = parsed.alerts.map((a) => {
+    if (!a || a.id !== updatedAlert.id) return a;
+    matched = true;
+    return {
+      ...a,
+      status: updatedAlert.status ?? a.status,
+      triggeredAt: updatedAlert.triggeredAt ?? a.triggeredAt,
+      triggeredPrice: updatedAlert.triggeredPrice ?? a.triggeredPrice,
+      lastEvalPrice: updatedAlert.lastEvalPrice ?? a.lastEvalPrice,
+      lastNotifiedAt: updatedAlert.lastNotifiedAt ?? a.lastNotifiedAt,
+    };
+  });
+  if (!matched) {
+    nextAlerts.unshift(updatedAlert);
+  }
+
+  const nextLogs = logEntry
+    ? [logEntry, ...parsed.logs.filter((l) => l && l.id !== logEntry.id)].slice(0, 100)
+    : parsed.logs.slice(0, 100);
+
+  storage['gzchart-alerts-v1'] = JSON.stringify({
+    alerts: nextAlerts,
+    logs: nextLogs,
+  });
+
+  const nextRevision = Number(record.revision || 0) + 1;
+  const updatedAt = Date.now();
+  const nextRecord = {
+    ...record,
+    revision: nextRevision,
+    updatedAt,
+    deviceId: 'server-alert-engine',
+    clientHash: null,
+    state: {
+      ...record.state,
+      storage,
+    },
+  };
+
+  writeSyncAtomic(cleanUid, nextRecord);
+  broadcastSyncUpdate(cleanUid, {
+    revision: nextRevision,
+    updatedAt,
+    deviceId: 'server-alert-engine',
+    clientHash: null,
+  });
   return true;
 }

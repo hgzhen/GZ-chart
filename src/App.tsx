@@ -38,6 +38,7 @@ import {
   getReplayHistoryAnchor,
   onMarketRateLimit,
   setReplayHistoryAnchor,
+  toFullTvSymbol,
 } from './chart/tradingViewProvider';
 import type { ReplayExtenderHandle, ReplayNotice } from './chart/replayExtender';
 import { replayBroker, type ReplayBar as BrokerReplayBar } from './chart/replayBroker';
@@ -65,8 +66,81 @@ const INITIAL_TABS: WorkspaceTab[] = [
   { id: 'main', name: 'Main', symbol: 'BINANCE:BTCUSDT.P', timeframe: '5' },
 ];
 
+interface DeepLinkTarget {
+  symbol: string;
+  timeframe?: string;
+}
+
+function readInitialDeepLinkTarget(): DeepLinkTarget | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawSym = params.get('symbol')?.trim();
+    if (!rawSym) return null;
+    const symbol = toFullTvSymbol(rawSym);
+    if (!symbol) return null;
+    const rawTf = params.get('tf')?.trim();
+    return {
+      symbol,
+      timeframe: rawTf || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function applyDeepLinkToTabs(
+  saved: { tabs: WorkspaceTab[]; activeTabId: string },
+  target: DeepLinkTarget
+): { tabs: WorkspaceTab[]; activeTabId: string } {
+  const existing = saved.tabs.find((t) => toFullTvSymbol(t.symbol) === target.symbol);
+  if (existing) {
+    return {
+      tabs: saved.tabs.map((t) =>
+        t.id === existing.id && target.timeframe ? { ...t, timeframe: target.timeframe } : t
+      ),
+      activeTabId: existing.id,
+    };
+  }
+  const hasActive = saved.tabs.some((t) => t.id === saved.activeTabId);
+  const targetId = hasActive ? saved.activeTabId : saved.tabs[0]?.id;
+  if (!targetId) {
+    return {
+      tabs: [{ id: 'main', name: 'Main', symbol: target.symbol, timeframe: target.timeframe || '5' }],
+      activeTabId: 'main',
+    };
+  }
+  return {
+    tabs: saved.tabs.map((t) =>
+      t.id === targetId
+        ? {
+            ...t,
+            symbol: target.symbol,
+            timeframe: target.timeframe || t.timeframe,
+          }
+        : t
+    ),
+    activeTabId: targetId,
+  };
+}
+
 export function App() {
-  const initialSavedTabs = useMemo(() => loadSavedWorkspaceTabs(INITIAL_TABS), []);
+  const initialDeepLink = useMemo(() => readInitialDeepLinkTarget(), []);
+  const initialDeepLinkRef = useRef<DeepLinkTarget | null>(initialDeepLink);
+  const initialSavedTabs = useMemo(() => {
+    const base = loadSavedWorkspaceTabs(INITIAL_TABS);
+    if (!initialDeepLink) return base;
+    return applyDeepLinkToTabs(base, initialDeepLink);
+  }, [initialDeepLink]);
+
+  useEffect(() => {
+    if (!initialDeepLink) return;
+    try {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+    } catch {
+      // ignore history errors
+    }
+  }, [initialDeepLink]);
   const wsRef = useRef<VelaWorkspace | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadSavedStyle()?.mode ?? 'dark');
   const [tabs, setTabs] = useState<WorkspaceTab[]>(initialSavedTabs.tabs);
@@ -556,6 +630,17 @@ export function App() {
           currentActiveTabId: activeTabIdRef.current,
           saveBackup,
         });
+        const pendingDeepLink = mode === 'initial' ? initialDeepLinkRef.current : null;
+        if (pendingDeepLink) {
+          initialDeepLinkRef.current = null;
+          const overridden = applyDeepLinkToTabs(
+            { tabs: applied.tabs, activeTabId: applied.activeTabId },
+            pendingDeepLink
+          );
+          applied.tabs = overridden.tabs;
+          applied.activeTabId = overridden.activeTabId;
+          applied.activeTabChanged = true;
+        }
         const appliedState = collectLocalSyncState(
           applied.tabs,
           applied.activeTabId,

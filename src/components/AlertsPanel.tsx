@@ -35,6 +35,17 @@ interface AlertsPanelProps {
   onPickSymbol: (onPicked: (symbol: string) => void) => void;
 }
 
+interface BackendAlertStatus {
+  running: boolean;
+  wechatConfigured: boolean;
+  wechatPushReady: boolean;
+  userMonitored: boolean;
+  cooldownSec: number;
+  dailyCheckEnabled: boolean;
+  dailyCheckTime: string;
+  activeAlerts: number;
+}
+
 function getDisplayFromSymbol(sym: string): string {
   const n = toFullTvSymbol(sym);
   const idx = n.indexOf(':');
@@ -161,9 +172,11 @@ export function AlertsPanel({
   const [formName, setFormName] = useState('');
   const [formMessage, setFormMessage] = useState('');
   const [formNotifyBrowser, setFormNotifyBrowser] = useState(true);
+  const [formNotifyWechat, setFormNotifyWechat] = useState(true);
   const [formSound, setFormSound] = useState(true);
   const [formRefPrice, setFormRefPrice] = useState<number | undefined>(lastPrice);
   const [formError, setFormError] = useState<string | null>(null);
+  const [backendStatus, setBackendStatus] = useState<BackendAlertStatus | null>(null);
 
   const prevSeqRef = useRef(createTriggerSeq);
   const prevExternalSeqRef = useRef(0);
@@ -173,8 +186,24 @@ export function AlertsPanel({
     setEnv(getNotificationEnvStatus());
   }, []);
 
+  const refreshBackendStatus = useCallback(() => {
+    void fetch('/api/alerts/status', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: BackendAlertStatus | null) => {
+        if (data && typeof data === 'object') {
+          setBackendStatus(data);
+        } else {
+          setBackendStatus(null);
+        }
+      })
+      .catch(() => {
+        // ignore unauthenticated or offline status check
+      });
+  }, []);
+
   useEffect(() => {
     refreshEnv();
+    refreshBackendStatus();
     const onFocusOrVis = () => refreshEnv();
     window.addEventListener('focus', onFocusOrVis);
     document.addEventListener('visibilitychange', onFocusOrVis);
@@ -182,7 +211,7 @@ export function AlertsPanel({
       window.removeEventListener('focus', onFocusOrVis);
       document.removeEventListener('visibilitychange', onFocusOrVis);
     };
-  }, [refreshEnv]);
+  }, [refreshEnv, refreshBackendStatus]);
 
   // Keep reference price synced while form is open for active symbol
   useEffect(() => {
@@ -216,6 +245,7 @@ export function AlertsPanel({
       setFormName('');
       setFormMessage('');
       setFormNotifyBrowser(true);
+      setFormNotifyWechat(true);
       setFormSound(true);
       setFormError(null);
       setFormOpen(true);
@@ -241,6 +271,7 @@ export function AlertsPanel({
     setFormName(alert.name || '');
     setFormMessage(alert.message || '');
     setFormNotifyBrowser(alert.notifyBrowser);
+    setFormNotifyWechat(alert.notifyWechat !== false);
     setFormSound(alert.sound);
     setFormError(null);
     setFormOpen(true);
@@ -322,6 +353,7 @@ export function AlertsPanel({
         name: formName.trim() || undefined,
         message: formMessage.trim() || undefined,
         notifyBrowser: formNotifyBrowser,
+        notifyWechat: formNotifyWechat,
         sound: formSound,
       });
     } else {
@@ -333,6 +365,7 @@ export function AlertsPanel({
         name: formName.trim() || undefined,
         message: formMessage.trim() || undefined,
         notifyBrowser: formNotifyBrowser,
+        notifyWechat: formNotifyWechat,
         sound: formSound,
         currentPrice: formRefPrice,
       });
@@ -355,6 +388,29 @@ export function AlertsPanel({
 
   return (
     <div className="of-alerts-root" data-testid="alerts-panel">
+      {backendStatus?.running && (
+        <div
+          className="of-alerts-perm-bar"
+          data-testid="alerts-wechat-status"
+          style={
+            backendStatus.wechatPushReady && backendStatus.userMonitored
+              ? {
+                  borderColor: 'rgba(8, 153, 129, 0.35)',
+                  background: 'rgba(8, 153, 129, 0.1)',
+                }
+              : undefined
+          }
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {!backendStatus.wechatPushReady
+              ? 'VPS 微信推送尚未配置完整（请在 .env 填入微信测试号参数）'
+              : !backendStatus.userMonitored
+                ? 'VPS 微信监控已启用（当前账号不在 WECHAT_ALERT_USER 监听名单）'
+                : `VPS 24h 微信监控在线 · 冷却 ${backendStatus.cooldownSec}s`}
+          </span>
+        </div>
+      )}
+
       {env.supported && env.permission !== 'granted' && (
         <div className="of-alerts-perm-bar" data-testid="alerts-perm-bar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -577,7 +633,7 @@ export function AlertsPanel({
                 />
               </label>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
                 <label className="of-rp-check">
                   <input
                     type="checkbox"
@@ -585,6 +641,15 @@ export function AlertsPanel({
                     onChange={(e) => setFormNotifyBrowser(e.target.checked)}
                   />
                   <span>桌面通知</span>
+                </label>
+                <label className="of-rp-check">
+                  <input
+                    type="checkbox"
+                    data-testid="alert-form-notify-wechat"
+                    checked={formNotifyWechat}
+                    onChange={(e) => setFormNotifyWechat(e.target.checked)}
+                  />
+                  <span>微信推送</span>
                 </label>
                 <label className="of-rp-check">
                   <input
@@ -694,6 +759,12 @@ export function AlertsPanel({
                       <span className={`of-alerts-status status-${alert.status}`}>
                         {STATUS_LABELS[alert.status]}
                       </span>
+                      {alert.notifyWechat !== false && (
+                        <>
+                          <span className="of-alerts-dot">•</span>
+                          <span style={{ color: '#089981', fontWeight: 500 }}>微信</span>
+                        </>
+                      )}
                       <span className="of-alerts-dot">•</span>
                       <span className="of-alerts-time">{ts}</span>
                     </div>

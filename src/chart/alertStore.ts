@@ -29,6 +29,7 @@ export interface PriceAlert {
   message?: string;
   sound: boolean;
   notifyBrowser: boolean;
+  notifyWechat: boolean;
   createdAt: number;
   triggeredAt?: number;
   triggeredPrice?: number;
@@ -163,6 +164,7 @@ function normalizeAlert(raw: unknown): PriceAlert | null {
     message: typeof o.message === 'string' && o.message.trim() ? o.message.trim() : undefined,
     sound: o.sound !== false,
     notifyBrowser: o.notifyBrowser !== false,
+    notifyWechat: o.notifyWechat !== false,
     createdAt: Number.isFinite(Number(o.createdAt)) ? Number(o.createdAt) : Date.now(),
     triggeredAt: Number.isFinite(Number(o.triggeredAt)) ? Number(o.triggeredAt) : undefined,
     triggeredPrice: Number.isFinite(Number(o.triggeredPrice))
@@ -234,6 +236,31 @@ function readAlertsFromStorage(): AlertStoreState {
 
 let memoryState: AlertStoreState | null = null;
 const listeners = new Set<() => void>();
+let backendSyncTimer: number | null = null;
+
+function scheduleBackendAlertSync(next: AlertStoreState): void {
+  if (typeof window === 'undefined') return;
+  if (backendSyncTimer !== null) {
+    window.clearTimeout(backendSyncTimer);
+  }
+  backendSyncTimer = window.setTimeout(() => {
+    backendSyncTimer = null;
+    void fetch('/api/alerts/sync', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-GZ-Requested-With': '1',
+      },
+      body: JSON.stringify({
+        alerts: next.alerts,
+        logs: next.logs,
+      }),
+    }).catch(() => {
+      // ignore if offline or unauthenticated
+    });
+  }, 350);
+}
 
 function getSnapshot(): AlertStoreState {
   if (memoryState === null) {
@@ -247,6 +274,7 @@ function commitState(next: AlertStoreState): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     notifySyncedStorageChange(STORAGE_KEY);
+    scheduleBackendAlertSync(next);
   } catch {
     // ignore storage quota failure
   }
@@ -285,6 +313,7 @@ export interface CreateAlertInput {
   message?: string;
   sound?: boolean;
   notifyBrowser?: boolean;
+  notifyWechat?: boolean;
   currentPrice?: number;
 }
 
@@ -308,6 +337,7 @@ export function createAlert(input: CreateAlertInput): PriceAlert {
     message: input.message?.trim() || undefined,
     sound: input.sound !== false,
     notifyBrowser: input.notifyBrowser !== false,
+    notifyWechat: input.notifyWechat !== false,
     createdAt: Date.now(),
     lastEvalPrice: seedPrice,
   };

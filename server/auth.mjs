@@ -82,9 +82,22 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function computeUid(username) {
+export function computeUid(username) {
   const normalized = String(username || '').trim().toLowerCase();
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+}
+
+export function findUsernameByUid(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return null;
+  const userFile = path.join(getUsersDir(), `${cleanUid}.json`);
+  if (!fs.existsSync(userFile)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(userFile, 'utf8'));
+    return typeof parsed?.username === 'string' && parsed.username ? parsed.username : null;
+  } catch {
+    return null;
+  }
 }
 
 function pickAvatarColor(uid) {

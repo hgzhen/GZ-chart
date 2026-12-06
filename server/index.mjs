@@ -30,8 +30,17 @@ import {
   watchCtraderCandle,
   watchCtraderQuotes,
 } from './ctrader.mjs';
-import { handleAuthRoute } from './auth.mjs';
+import { getSessionUser, handleAuthRoute, hasCsrfHeader } from './auth.mjs';
 import { handleSyncRoute } from './syncStore.mjs';
+import { fetchWechatFollowers } from './wechatNotify.mjs';
+import {
+  getAlertEnginePublicHealth,
+  getAlertEngineStatus,
+  saveDirectUserAlerts,
+  sendDailyHealthCheck,
+  sendTestWechatAlert,
+  startAlertEngine,
+} from './alertEngine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -179,6 +188,75 @@ const server = http.createServer(async (req, res) => {
       await handleSyncRoute(req, res, pathname, readJsonBody);
       return;
     }
+
+    if (pathname === '/api/alerts/status' && req.method === 'GET') {
+      const user = getSessionUser(req);
+      if (!user) {
+        sendJson(res, 401, { error: '未登录或会话已过期' });
+        return;
+      }
+      sendJson(res, 200, getAlertEngineStatus(user.id));
+      return;
+    }
+
+    if (pathname === '/api/alerts/sync' && req.method === 'PUT') {
+      const user = getSessionUser(req);
+      if (!user) {
+        sendJson(res, 401, { error: '未登录或会话已过期' });
+        return;
+      }
+      if (!hasCsrfHeader(req)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      if (!Array.isArray(body?.alerts)) {
+        sendJson(res, 400, { error: 'alerts 必须是数组' });
+        return;
+      }
+      const summary = saveDirectUserAlerts(user.id, {
+        alerts: body.alerts,
+        logs: Array.isArray(body.logs) ? body.logs : [],
+      });
+      sendJson(res, 200, { ok: true, ...summary });
+      return;
+    }
+
+    if (pathname === '/api/alerts/wechat/followers' && req.method === 'GET') {
+      const user = getSessionUser(req);
+      if (!user) {
+        sendJson(res, 401, { error: '未登录或会话已过期' });
+        return;
+      }
+      const data = await fetchWechatFollowers();
+      sendJson(res, 200, { ok: true, ...data });
+      return;
+    }
+
+    if (pathname === '/api/alerts/wechat/test' && req.method === 'POST') {
+      const user = getSessionUser(req);
+      if (!user) {
+        sendJson(res, 401, { error: '未登录或会话已过期' });
+        return;
+      }
+      if (!hasCsrfHeader(req)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      const body = await readJsonBody(req, 64 * 1024);
+      const result =
+        body?.type === 'daily'
+          ? await sendDailyHealthCheck({ openId: body?.openId })
+          : await sendTestWechatAlert({
+              openId: body?.openId,
+              symbol: body?.symbol,
+              price: body?.price,
+              message: body?.message,
+            });
+      sendJson(res, result.ok ? 200 : 502, result);
+      return;
+    }
+
     if (route === '/api/health') {
       sendJson(res, 200, {
         ok: true,
@@ -186,6 +264,7 @@ const server = http.createServer(async (req, res) => {
         primarySource: 'binance',
         binanceRateLimit: getBinanceRateLimitStatus(),
         ctrader: getCtraderStatus(),
+        alerts: getAlertEnginePublicHealth(),
       });
       return;
     }
@@ -760,4 +839,7 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[Market Bridge] Listening on http://0.0.0.0:${PORT} (Binance primary + cTrader Open API)`);
+  void startAlertEngine().catch((err) => {
+    console.error('[AlertEngine] 启动失败:', err?.message || err);
+  });
 });

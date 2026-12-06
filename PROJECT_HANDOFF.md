@@ -34,6 +34,8 @@
 - **[server/syncStore.mjs](file:///e:/Work/agy/server/syncStore.mjs)**：
   - 每用户原子 JSON 快照（`server/.data/sync/<uid>.json` + `.prev.json` 上代备份）、`GET /api/sync/meta`、`GET /api/sync/state`、`PUT /api/sync/state`（乐观锁 `409`）。
   - **实时 SSE 广播**：`GET /api/sync/events`（25s 心跳、防代理缓冲响应头），在 `PUT /api/sync/state` 落盘后毫秒级推送 `sync_update` 至同账号所有在线设备。
+- **[server/wechatNotify.mjs](file:///e:/Work/agy/server/wechatNotify.mjs)**、[server/alertEngine.mjs](file:///e:/Work/agy/server/alertEngine.mjs)、[server/wechatCli.mjs](file:///e:/Work/agy/server/wechatCli.mjs)：
+  - **24 小时后台告警与微信测试号推送**：复用 WebSocket 行情流（`watchBinanceQuotes` / `watchCtraderQuotes`）常驻监控价格警报，本地缓存与自动预刷新 `access_token`，支持冷却防刷屏、状态复位、`once`/`every_time` 语义回写同步与每日在线自检；配套 `.env.example` 与 CLI 联调工具。
 
 ### 2.2 前端架构与增强特性（`src/`）
 - **品牌与无缝兼容迁移**：
@@ -73,11 +75,11 @@
 
 ```powershell
 # 1. 本地校验与构建
-foreach ($f in @('server/index.mjs','server/binance.mjs','server/ctrader.mjs','server/auth.mjs','server/syncStore.mjs')) { node --check $f; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+foreach ($f in @('server/index.mjs','server/binance.mjs','server/ctrader.mjs','server/auth.mjs','server/syncStore.mjs','server/wechatNotify.mjs','server/alertEngine.mjs','server/wechatCli.mjs')) { node --check $f; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 npm run build
 
 # 2. 打包纯净运行时并上传（不含 .cache / .data / .env）
-tar -czf dmcharts-deploy.tgz dist package.runtime.json server/index.mjs server/binance.mjs server/ctrader.mjs server/auth.mjs server/syncStore.mjs
+tar -czf dmcharts-deploy.tgz dist package.runtime.json server/index.mjs server/binance.mjs server/ctrader.mjs server/auth.mjs server/syncStore.mjs server/wechatNotify.mjs server/alertEngine.mjs server/wechatCli.mjs
 scp dmcharts-deploy.tgz myvps:/tmp/dmcharts-deploy.tgz
 Remove-Item dmcharts-deploy.tgz -Force
 
