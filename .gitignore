@@ -6,3 +6,6 @@ server/.cache/
 server/.data/
 *.log
 *.tsbuildinfo
+desktop-client/src-tauri/target/
+desktop-client/src-tauri/gen/schemas/
+desktop-client/node_modules/
