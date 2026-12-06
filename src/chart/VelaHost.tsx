@@ -1,6 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { VelaWorkspace } from '@luxalgo/vela/workspace';
-import { registerLocale } from '@luxalgo/vela/plugin';
+import { registerLocale, registerRendererDefaults } from '@luxalgo/vela/plugin';
 import { SURFACE_OPEN_EVENT } from '@luxalgo/vela/ui';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 import zhHans from '@luxalgo/vela/locales/zh-Hans';
@@ -201,6 +201,11 @@ export function VelaHost({
       },
     });
     registerOrderflowPlugins();
+    registerRendererDefaults({
+      attribution:
+        '<img class="gz-chart-brand-logo gz-chart-brand-logo--dark" src="/gz-logo-dark.png" alt="GZchart" draggable="false" />' +
+        '<img class="gz-chart-brand-logo gz-chart-brand-logo--light" src="/gz-logo-light.png" alt="GZchart" draggable="false" />',
+    });
 
     const ws = new VelaWorkspace(el, {
       layout: '1',
@@ -222,6 +227,14 @@ export function VelaHost({
     });
 
     wsRef.current = ws;
+
+    const removeLegacyVelaLinks = () => {
+      el.querySelectorAll(
+        'a.vela-attribution, a[href*="velacharts.dev"], a[href*="luxalgo.com"]'
+      ).forEach((node) => node.remove());
+    };
+    removeLegacyVelaLinks();
+    window.requestAnimationFrame(removeLegacyVelaLinks);
 
     const disposeCustomTimeframes = wireCustomTimeframeMenu(ws);
 
@@ -531,6 +544,13 @@ export function VelaHost({
       for (const m of mutations) {
         for (const added of m.addedNodes) {
           if (!(added instanceof HTMLElement)) continue;
+          if (added.matches('a.vela-attribution, a[href*="velacharts.dev"], a[href*="luxalgo.com"]')) {
+            added.remove();
+            continue;
+          }
+          added
+            .querySelectorAll('a.vela-attribution, a[href*="velacharts.dev"], a[href*="luxalgo.com"]')
+            .forEach((node) => node.remove());
           if (added.classList.contains('vela-dialog--settings')) {
             tryMountSettingsTemplates(added);
           } else {

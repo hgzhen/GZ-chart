@@ -5031,3 +5031,28 @@ html[data-of-theme='light'] .of-csv-status.ok {
   height: 32px;
   padding: 0 12px;
 }
+
+/* Custom non-clickable GZ PNG logo replacing Vela bottom-left attribution hyperlink */
+.vela-attribution-custom {
+  pointer-events: none !important;
+  user-select: none;
+  cursor: default;
+}
+
+.gz-chart-brand-logo {
+  display: none;
+  height: 22px;
+  width: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+html[data-of-theme='dark'] .gz-chart-brand-logo--dark {
+  display: block;
+  opacity: 0.65;
+}
+
+html[data-of-theme='light'] .gz-chart-brand-logo--light {
+  display: block;
+  opacity: 0.72;
+}
