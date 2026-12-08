@@ -181,16 +181,20 @@ export function updateEnvVars(updates) {
 
 function normalizeTimeframeKey(tf) {
   const raw = String(tf || '5').trim();
-  if (raw === '1D' || raw === 'd' || raw === '1d' || raw === 'D1') return 'D';
-  if (raw === '1W' || raw === 'w' || raw === '1w' || raw === 'W1') return 'W';
+  if (raw === 'D' || raw === '1D' || raw === 'd' || raw === '1d' || raw === 'D1') return 'D';
+  if (raw === 'W' || raw === '1W' || raw === 'w' || raw === '1w' || raw === 'W1') return 'W';
   if (raw === 'M' || raw === '1M' || raw === '1mo' || raw === 'mo' || raw === 'MN1') return 'M';
   const moUpper = /^(\d+)M$/.exec(raw) || /^(\d+)mo$/i.exec(raw);
   if (moUpper) return `${parseInt(moUpper[1], 10)}M`;
-  const low = raw.toLowerCase();
-  if (low.endsWith('m')) return String(parseInt(low, 10));
-  if (low.endsWith('h')) return String(parseInt(low, 10) * 60);
-  if (low.endsWith('d')) return String(parseInt(low, 10) * 1440);
-  if (low.endsWith('w')) return String(parseInt(low, 10) * 10080);
+  const unitMatch = /^(\d+)([mhdw])$/i.exec(raw);
+  if (unitMatch) {
+    const n = parseInt(unitMatch[1], 10);
+    const u = unitMatch[2].toLowerCase();
+    if (u === 'm') return String(n);
+    if (u === 'h') return String(n * 60);
+    if (u === 'd') return String(n * 1440);
+    if (u === 'w') return String(n * 10080);
+  }
   return raw;
 }
 
