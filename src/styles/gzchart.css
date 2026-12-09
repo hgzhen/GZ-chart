@@ -5098,3 +5098,179 @@ html[data-of-theme='light'] .gz-chart-brand-logo--light {
     transform: scale(1.1);
   }
 }
+
+/* =========================================================
+   TradingView-style Floating Favorites Bar & Polished Popups
+   ========================================================= */
+.gz-fav-bar {
+  position: absolute;
+  z-index: 21;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 8px;
+  background: rgba(30, 34, 45, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(10px);
+  color: #d1d4dc;
+  pointer-events: auto;
+  user-select: none;
+}
+
+html[data-of-theme='light'] .gz-fav-bar {
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(19, 23, 34, 0.12);
+  box-shadow: 0 8px 22px rgba(19, 23, 34, 0.12);
+  color: #131722;
+}
+
+.gz-fav-bar[hidden] {
+  display: none !important;
+}
+
+.gz-fav-bar-grip {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 28px;
+  border-radius: 4px;
+  color: #787b86;
+  cursor: grab;
+  flex: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.gz-fav-bar-grip:hover {
+  color: #d1d4dc;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+html[data-of-theme='light'] .gz-fav-bar-grip:hover {
+  color: #131722;
+  background: rgba(19, 23, 34, 0.06);
+}
+
+.gz-fav-bar-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.gz-fav-bar.is-collapsed .gz-fav-bar-tools {
+  display: none;
+}
+
+.gz-fav-bar-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: #b2b5be;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gz-fav-bar-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.gz-fav-bar-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.gz-fav-bar-btn[data-active='1'] {
+  background: rgba(41, 98, 255, 0.22);
+  color: #2962ff;
+}
+
+html[data-of-theme='light'] .gz-fav-bar-btn {
+  color: #434651;
+}
+
+html[data-of-theme='light'] .gz-fav-bar-btn:hover {
+  background: rgba(19, 23, 34, 0.07);
+  color: #131722;
+}
+
+html[data-of-theme='light'] .gz-fav-bar-btn[data-active='1'] {
+  background: rgba(41, 98, 255, 0.14);
+  color: #2962ff;
+}
+
+.gz-fav-bar-toggle {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 22px;
+  height: 28px;
+  padding: 0 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: #787b86;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gz-fav-bar-toggle:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #d1d4dc;
+}
+
+html[data-of-theme='light'] .gz-fav-bar-toggle:hover {
+  background: rgba(19, 23, 34, 0.07);
+  color: #131722;
+}
+
+.gz-fav-bar.is-collapsed .gz-fav-bar-toggle {
+  color: #f59e0b;
+}
+
+/* Left Toolbar Lock All / Hide All Active Highlight */
+[data-testid='dtb-lock-all-drawings'][data-active='1'] .vela-dtb-hit,
+[data-testid='dtb-hide-all-drawings'][data-active='1'] .vela-dtb-hit {
+  background: rgba(41, 98, 255, 0.22) !important;
+  color: #2962ff !important;
+}
+
+/* Polished TradingView-style Selected Drawing Floating Toolbar */
+.vela-dpop {
+  border-radius: 8px !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+  backdrop-filter: blur(10px);
+}
+
+html[data-of-theme='light'] .vela-dpop {
+  border: 1px solid rgba(19, 23, 34, 0.12) !important;
+  box-shadow: 0 8px 22px rgba(19, 23, 34, 0.12) !important;
+}
+
+.vela-dpop-btn {
+  border-radius: 6px !important;
+}
+
+.vela-dpop-btn[data-active='1'] {
+  background: rgba(41, 98, 255, 0.2) !important;
+  color: #2962ff !important;
+}
+
+html[data-of-theme='light'] .vela-dpop-btn[data-active='1'] {
+  background: rgba(41, 98, 255, 0.14) !important;
+  color: #2962ff !important;
+}
