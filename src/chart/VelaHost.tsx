@@ -48,6 +48,7 @@ import { installDrawingLineLabel } from './drawingLineLabel';
 import { installDrawingTvStyle } from './drawingTvStyle';
 import { installDrawingTvInteraction } from './drawingTvInteraction';
 import { installDrawingFavoritesAndToolbar } from './drawingFavoritesBar';
+import { installDrawingTvSettingsDialog } from './drawingTvSettingsDialog';
 
 export interface ActiveMarketInfo {
   symbol: string;
@@ -633,6 +634,7 @@ export function VelaHost({
     const disposeDrawingShiftSnap = installDrawingShiftSnap(ws);
     const disposeDrawingLineLabel = installDrawingLineLabel(ws);
     const disposeDrawingTvStyle = installDrawingTvStyle(ws);
+    const disposeDrawingTvSettingsDialog = installDrawingTvSettingsDialog(ws);
     const disposeDrawingTvInteraction = installDrawingTvInteraction(ws, el);
     const disposeDrawingFavBar = installDrawingFavoritesAndToolbar(ws, el);
     const drawingClipboard = createDrawingClipboardManager(ws, {
@@ -659,6 +661,7 @@ export function VelaHost({
       drawingClipboard.dispose();
       disposeDrawingFavBar();
       disposeDrawingTvInteraction();
+      disposeDrawingTvSettingsDialog();
       disposeDrawingTvStyle();
       disposeDrawingLineLabel();
       disposeDrawingShiftSnap();

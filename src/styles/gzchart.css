@@ -5274,3 +5274,121 @@ html[data-of-theme='light'] .vela-dpop-btn[data-active='1'] {
   background: rgba(41, 98, 255, 0.14) !important;
   color: #2962ff !important;
 }
+
+/* =========================================================
+   TradingView-style Tabbed Drawing Settings Dialog
+   ========================================================= */
+.vela-dialog.vela-dsp.gz-tv-dsp {
+  width: 384px !important;
+  border-radius: 10px !important;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.44) !important;
+}
+
+html[data-of-theme='light'] .vela-dialog.vela-dsp.gz-tv-dsp {
+  box-shadow: 0 14px 36px rgba(19, 23, 34, 0.16) !important;
+}
+
+.gz-tv-dsp-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 14px;
+  background: var(--of-surface, #1e222d);
+  border-bottom: 1px solid var(--vela-border, rgba(255, 255, 255, 0.1));
+}
+
+html[data-of-theme='light'] .gz-tv-dsp-tabs {
+  background: #ffffff;
+  border-bottom: 1px solid rgba(19, 23, 34, 0.1);
+}
+
+.gz-tv-dsp-tab {
+  all: unset;
+  box-sizing: border-box;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 11px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--of-text-soft, #868993);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+
+.gz-tv-dsp-tab:hover {
+  color: var(--of-text-strong, #d1d4dc);
+}
+
+.gz-tv-dsp-tab[aria-selected='true'] {
+  color: var(--of-text-strong, #f8fafc);
+  font-weight: 600;
+}
+
+html[data-of-theme='light'] .gz-tv-dsp-tab[aria-selected='true'] {
+  color: #131722;
+}
+
+.gz-tv-dsp-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: #2962ff;
+}
+
+.gz-tv-dsp-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 148px;
+}
+
+.gz-tv-dsp-pane[hidden] {
+  display: none !important;
+}
+
+.gz-tv-dsp-flat-fold {
+  border-top: none !important;
+}
+
+.gz-tv-dsp-flat-fold > .vela-dsp-fold-h {
+  display: none !important;
+}
+
+.gz-tv-dsp-flat-fold > .vela-dsp-fold-b {
+  display: flex !important;
+  padding: 14px 16px !important;
+}
+
+.gz-tv-dsp .vela-dialog-footer {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+}
+
+.gz-tv-dsp-template-btn {
+  height: 28px !important;
+  padding: 0 8px !important;
+  font-size: 12px !important;
+  border-radius: 6px !important;
+}
+
+.gz-tv-dsp button[data-gz-primary='1'] {
+  background: #2962ff !important;
+  border-color: #2962ff !important;
+  color: #ffffff !important;
+}
+
+.gz-tv-dsp button[data-gz-primary='1']:hover {
+  background: #1e53e5 !important;
+  border-color: #1e53e5 !important;
+}
