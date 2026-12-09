@@ -66,6 +66,7 @@ const EXACT_SYNC_KEYS = new Set([
   'gzchart-alerts-v1',
   'gzchart-replay-broker-v1',
   'gzchart-replay-saves-v1',
+  'gzchart-paper-broker-v1',
   'gzchart-dpop-pos-v1',
 ]);
 
@@ -443,24 +444,26 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
     return true;
   }
 
-  try {
-    const rbRaw = storage['gzchart-replay-broker-v1'];
-    if (rbRaw) {
-      const rb = JSON.parse(rbRaw) as {
-        positions?: unknown[];
-        pendingOrders?: unknown[];
-        closedTrades?: unknown[];
-      } | null;
-      if (
-        (Array.isArray(rb?.positions) && rb.positions.length > 0) ||
-        (Array.isArray(rb?.pendingOrders) && rb.pendingOrders.length > 0) ||
-        (Array.isArray(rb?.closedTrades) && rb.closedTrades.length > 0)
-      ) {
-        return true;
+  for (const brokerKey of ['gzchart-replay-broker-v1', 'gzchart-paper-broker-v1']) {
+    try {
+      const rbRaw = storage[brokerKey];
+      if (rbRaw) {
+        const rb = JSON.parse(rbRaw) as {
+          positions?: unknown[];
+          pendingOrders?: unknown[];
+          closedTrades?: unknown[];
+        } | null;
+        if (
+          (Array.isArray(rb?.positions) && rb.positions.length > 0) ||
+          (Array.isArray(rb?.pendingOrders) && rb.pendingOrders.length > 0) ||
+          (Array.isArray(rb?.closedTrades) && rb.closedTrades.length > 0)
+        ) {
+          return true;
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   for (const [k, val] of Object.entries(storage)) {

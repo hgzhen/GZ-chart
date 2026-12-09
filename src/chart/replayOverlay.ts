@@ -4,14 +4,43 @@ import {
   type RendererLayerArgs,
 } from '@luxalgo/vela/plugin';
 import { normalizeBrokerSymbol, replayBroker, type ReplayBar } from './replayBroker';
+import { normalizePaperSymbol, paperBroker } from './paperBroker';
 
 let overlayRegistered = false;
+let overlayMode: 'replay' | 'paper' = 'paper';
+const modeListeners = new Set<() => void>();
 let currentOverlaySymbol = '';
 let latestActiveBars: readonly OHLCV[] = [];
 const barsListeners = new Set<(bars: readonly OHLCV[]) => void>();
 
+export function setTradeOverlayMode(mode: 'replay' | 'paper'): void {
+  if (overlayMode === mode) return;
+  overlayMode = mode;
+  for (const cb of modeListeners) {
+    try {
+      cb();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function getTradeOverlayMode(): 'replay' | 'paper' {
+  return overlayMode;
+}
+
 export function setReplayOverlaySymbol(symbol: string): void {
+  const prev = currentOverlaySymbol;
   currentOverlaySymbol = normalizeBrokerSymbol(symbol);
+  if (prev !== currentOverlaySymbol) {
+    for (const cb of modeListeners) {
+      try {
+        cb();
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
 }
 
 export function getActiveChartBars(): readonly ReplayBar[] {
@@ -122,16 +151,18 @@ export function registerReplayOverlayLayer(): void {
         latestActiveBars = args.bars;
         notifyBarsUpdated(args.bars);
 
-        const snap = replayBroker.getSnapshot();
+        const isReplayMode = overlayMode === 'replay';
+        const normFn = isReplayMode ? normalizeBrokerSymbol : normalizePaperSymbol;
+        const snap = isReplayMode ? replayBroker.getSnapshot() : paperBroker.getSnapshot();
         const normSym = currentOverlaySymbol;
         const positions = normSym
-          ? snap.positions.filter((p) => normalizeBrokerSymbol(p.symbol) === normSym)
+          ? snap.positions.filter((p) => normFn(p.symbol) === normSym)
           : [];
         const pendingOrders = normSym
-          ? snap.pendingOrders.filter((o) => normalizeBrokerSymbol(o.symbol) === normSym)
+          ? snap.pendingOrders.filter((o) => normFn(o.symbol) === normSym)
           : [];
         const closedTrades = normSym
-          ? snap.closedTrades.filter((t) => normalizeBrokerSymbol(t.symbol) === normSym)
+          ? snap.closedTrades.filter((t) => normFn(t.symbol) === normSym)
           : [];
 
         if (positions.length === 0 && pendingOrders.length === 0 && closedTrades.length === 0) {
@@ -227,7 +258,10 @@ export function registerReplayOverlayLayer(): void {
 
             const livePnl =
               markPrice !== undefined
-                ? replayBroker.calcPositionPnl(pos, markPrice).netEstPnl
+                ? (isReplayMode
+                    ? replayBroker.calcPositionPnl(pos, markPrice)
+                    : paperBroker.calcPositionPnl(pos, markPrice)
+                  ).netEstPnl
                 : 0;
             const pnlStr = `${livePnl >= 0 ? '+' : '-'}$${Math.abs(livePnl).toFixed(2)}`;
             const pillBg =
@@ -351,9 +385,16 @@ export function registerReplayOverlayLayer(): void {
         ctx.restore();
       };
 
-      const unsub = replayBroker.subscribe(() => {
+      const redraw = () => {
         if (lastArgs) draw(lastArgs);
+      };
+      const unsubReplay = replayBroker.subscribe(() => {
+        if (overlayMode === 'replay') redraw();
       });
+      const unsubPaper = paperBroker.subscribe(() => {
+        if (overlayMode === 'paper') redraw();
+      });
+      modeListeners.add(redraw);
 
       return {
         mount(el) {
@@ -363,7 +404,9 @@ export function registerReplayOverlayLayer(): void {
           draw(args);
         },
         destroy() {
-          unsub();
+          unsubReplay();
+          unsubPaper();
+          modeListeners.delete(redraw);
           canvas = null;
           lastArgs = null;
         },

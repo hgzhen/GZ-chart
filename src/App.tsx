@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CloudDownload, Minimize2, RotateCcw, X } from 'lucide-react';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { VelaHost, type ActiveMarketInfo, type HostReplayState } from './chart/VelaHost';
@@ -51,7 +51,11 @@ import {
   useReplaySaves,
   type ReplaySaveRecord,
 } from './chart/replaySavesStore';
-import { getActiveChartBars, getLatestChartBar, onActiveBarsUpdated } from './chart/replayOverlay';
+import { getActiveChartBars, getLatestChartBar, onActiveBarsUpdated, setTradeOverlayMode } from './chart/replayOverlay';
+import { setOrderflowReplayActive } from './chart/orderflowPlugins';
+import { paperBroker } from './chart/paperBroker';
+import { paperMarketSync } from './chart/paperMarketSync';
+import { playAlertChime, pushAlertToast } from './chart/alertNotifications';
 import { usePriceAlertEngine } from './chart/alertStore';
 import { WorkspaceTabStrip, type WorkspaceTab } from './components/WorkspaceTabStrip';
 import { RightRail, type SidePanelId } from './components/RightRail';
@@ -66,6 +70,7 @@ import { AlertToastStack, type AlertCreateDraft } from './components/AlertsPanel
 import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { ReplayBar } from './components/ReplayBar';
 import { ReplayPanel } from './components/ReplayPanel';
+import { PaperTradingPanel, type PaperQuickOrderDraft } from './components/PaperTradingPanel';
 import { AuthMenu } from './components/AuthMenu';
 import { AuthModal } from './components/AuthModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
@@ -181,6 +186,23 @@ export function App() {
   symbolSearchOpenRef.current = symbolSearch.open;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [replayOpen, setReplayOpen] = useState(false);
+  const replayOpenRef = useRef(false);
+  replayOpenRef.current = replayOpen;
+  const [paperOpen, setPaperOpen] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('gzchart-paper-panel-open') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [paperPanelExpanded, setPaperPanelExpanded] = useState(true);
+  const [paperQuickOrderDraft, setPaperQuickOrderDraft] = useState<PaperQuickOrderDraft | null>(null);
+  const paperQuickOrderSeqRef = useRef(0);
+  const paperSnap = useSyncExternalStore(
+    (cb) => paperBroker.subscribe(cb),
+    () => paperBroker.getSnapshot()
+  );
+  const paperUnrealizedPnl = paperBroker.getUnrealizedPnl(null);
   const [pickingReplayCut, setPickingReplayCut] = useState(false);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayPanelExpanded, setReplayPanelExpanded] = useState(true);
@@ -1779,6 +1801,109 @@ export function App() {
     else openReplayMode();
   }, [replayOpen, openReplayMode, exitReplayMode]);
 
+  const togglePaperMode = useCallback(() => {
+    if (replayOpen) {
+      void exitReplayMode();
+      setPaperOpen(true);
+      setPaperPanelExpanded(true);
+      return;
+    }
+    setPaperOpen((prev) => {
+      const next = !prev;
+      if (next) setPaperPanelExpanded(true);
+      return next;
+    });
+  }, [replayOpen, exitReplayMode]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('gzchart-paper-panel-open', paperOpen ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [paperOpen]);
+
+  useEffect(() => {
+    setTradeOverlayMode(replayOpen ? 'replay' : 'paper');
+    setOrderflowReplayActive(replayOpen);
+    paperMarketSync.setPanelOpen(paperOpen && !replayOpen);
+  }, [replayOpen, paperOpen]);
+
+  useEffect(() => {
+    paperMarketSync.start();
+    const unsubExec = paperBroker.onExecution((ev) => {
+      const tone =
+        ev.kind === 'sl' || ev.kind === 'margin_reject'
+          ? 'err'
+          : ev.kind === 'catchup_summary'
+            ? 'warn'
+            : ev.netPnl !== undefined && ev.netPnl < 0
+              ? 'err'
+              : 'ok';
+      const titleMap: Record<typeof ev.kind, string> = {
+        market_open: '模拟市价开仓',
+        pending_fill: '模拟挂单成交',
+        tp: '模拟止盈平仓',
+        sl: '模拟止损平仓',
+        manual_close: '模拟手动平仓',
+        partial_close: '模拟部分减仓',
+        reverse: '模拟反手开仓',
+        close_all: '模拟全部平仓',
+        catchup_summary: '模拟账户离线追平',
+        margin_reject: '模拟账户保证金不足',
+      };
+      pushAlertToast({
+        title: titleMap[ev.kind],
+        body: ev.message,
+        tone,
+      });
+      if (
+        ev.kind === 'pending_fill' ||
+        ev.kind === 'tp' ||
+        ev.kind === 'sl' ||
+        ev.kind === 'catchup_summary' ||
+        ev.kind === 'margin_reject'
+      ) {
+        void playAlertChime();
+      }
+    });
+    return () => {
+      unsubExec();
+      paperMarketSync.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    paperMarketSync.setActiveChartSymbol(marketInfo.symbol);
+  }, [marketInfo.symbol]);
+
+  useEffect(() => {
+    if (!replayOpen && marketInfo.lastPrice && Number.isFinite(marketInfo.lastPrice) && marketInfo.lastPrice > 0) {
+      paperBroker.updateMark(marketInfo.symbol, marketInfo.lastPrice);
+    }
+  }, [replayOpen, marketInfo.symbol, marketInfo.lastPrice]);
+
+  useEffect(() => {
+    const onQuickOrder = (evt: Event) => {
+      const ce = evt as CustomEvent<{ symbol?: string; price?: number; side?: 'long' | 'short' }>;
+      const d = ce.detail;
+      if (!d || typeof d.price !== 'number' || !Number.isFinite(d.price) || replayOpenRef.current) {
+        return;
+      }
+      paperQuickOrderSeqRef.current += 1;
+      setPaperOpen(true);
+      setPaperPanelExpanded(true);
+      setPaperQuickOrderDraft({
+        symbol: d.symbol || marketSymbolRef.current,
+        price: d.price,
+        side: d.side === 'short' ? 'short' : 'long',
+        seq: paperQuickOrderSeqRef.current,
+      });
+    };
+    window.addEventListener('gz:paper-quick-order', onQuickOrder);
+    return () => window.removeEventListener('gz:paper-quick-order', onQuickOrder);
+  }, []);
+
   useEffect(() => {
     const onToggleEvt = () => toggleReplayMode();
     window.addEventListener('gz:toggle-replay', onToggleEvt);
@@ -1791,6 +1916,9 @@ export function App() {
       const last = bars[bars.length - 1];
       setCurrentReplayBar(last);
       replayBroker.updateMark(marketSymbolRef.current, last.close, last.time);
+      if (!replayOpenRef.current) {
+        paperBroker.updateMark(marketSymbolRef.current, last.close, last.time);
+      }
     });
   }, []);
 
@@ -1801,7 +1929,7 @@ export function App() {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(t);
     };
-  }, [replayOpen, replayPanelExpanded, activePanel, isFullscreen]);
+  }, [replayOpen, replayPanelExpanded, paperOpen, paperPanelExpanded, activePanel, isFullscreen]);
 
   useEffect(() => {
     if (!replayOpen) return;
@@ -2159,6 +2287,9 @@ export function App() {
           isFootprint={marketInfo.priceStyle === 'footprint'}
           showDom={showDom}
           replayOpen={replayOpen}
+          paperOpen={paperOpen}
+          paperPositionCount={paperSnap.positions.length}
+          paperUnrealizedPnl={paperUnrealizedPnl}
           historicalActive={Boolean(historicalStatus)}
           onSelectTab={setActiveTabId}
           onAddTab={handleAddWorkspaceTab}
@@ -2169,6 +2300,7 @@ export function App() {
           onToggleFootprint={toggleFootprint}
           onToggleDom={() => setShowDom((d) => !d)}
           onToggleReplay={toggleReplayMode}
+          onTogglePaper={togglePaperMode}
           onOpenGoToTime={() => setGoToOpen(true)}
           onOpenSettings={openChartSettings}
           onOpenAskAi={() => setAskOpen(true)}
@@ -2311,6 +2443,19 @@ export function App() {
             />
           )}
 
+          {!isFullscreen && !replayOpen && paperOpen && (
+            <PaperTradingPanel
+              symbol={marketInfo.symbol}
+              lastPrice={marketInfo.lastPrice ?? null}
+              expanded={paperPanelExpanded}
+              onToggleExpanded={() => setPaperPanelExpanded((e) => !e)}
+              onClose={() => setPaperOpen(false)}
+              onSelectSymbol={handleSelectSymbol}
+              quickOrderDraft={paperQuickOrderDraft}
+              onClearQuickOrderDraft={() => setPaperQuickOrderDraft(null)}
+            />
+          )}
+
           {!isFullscreen && (
             <DomWidget
               open={showDom}
@@ -2320,7 +2465,7 @@ export function App() {
             />
           )}
 
-          {!isFullscreen && !replayOpen && <SessionsClock />}
+          {!isFullscreen && !replayOpen && !paperOpen && <SessionsClock />}
           <AlertToastStack />
         </div>
 

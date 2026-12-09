@@ -17,11 +17,19 @@ import { registerReplayOverlayLayer } from './replayOverlay';
 import { toFullTvSymbol, tvPriceBus } from './tradingViewProvider';
 
 let registered = false;
+let orderflowReplayActive = false;
 let dynamicAlertLabel = '添加价格警报...';
 let lastMenuTarget: { symbol: string; price: number } | null = null;
+let dynamicPaperBuyLabel = '模拟买入';
+let dynamicPaperSellLabel = '模拟卖出';
+let lastPaperMenuTarget: { symbol: string; price: number } | null = null;
 let dynamicCopyLabel = '复制绘图 (Ctrl+C)';
 let dynamicPasteLabel = '粘贴绘图 (Ctrl+V)';
 let lastPasteAnchor: { time: number | null; price: number | null; paneId: string | null } | null = null;
+
+export function setOrderflowReplayActive(active: boolean): void {
+  orderflowReplayActive = active;
+}
 
 function snapContextPrice(price: number): number {
   const abs = Math.abs(price);
@@ -579,6 +587,71 @@ export function registerOrderflowPlugins() {
     if (!hoveredId) return null;
     return chart.drawings.all().find((d) => d.id === hoveredId) ?? null;
   };
+
+  registerIcon(
+    'paper-buy',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5"/><path d="M4.2 7.2 8 3.5l3.8 3.7"/></svg>'
+  );
+  registerIcon(
+    'paper-sell',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v9"/><path d="M4.2 8.8 8 12.5l3.8-3.7"/></svg>'
+  );
+
+  registerWidgetAction({
+    id: 'gz-paper-quick-buy',
+    target: 'context:body',
+    icon: 'paper-buy',
+    order: -98,
+    get label() {
+      return dynamicPaperBuyLabel;
+    },
+    when: (ctx) => {
+      if (orderflowReplayActive) return false;
+      if (resolveHoveredDrawingDoc(ctx) != null) return false;
+      const resolved = resolveAlertContextTarget(ctx);
+      if (!resolved) return false;
+      lastPaperMenuTarget = { symbol: resolved.symbol, price: resolved.price };
+      dynamicPaperBuyLabel = `模拟买入 @ ${formatAlertPrice(resolved.price)}`;
+      return true;
+    },
+    run: (ctx) => {
+      const resolved = resolveAlertContextTarget(ctx) ?? lastPaperMenuTarget;
+      if (!resolved) return;
+      window.dispatchEvent(
+        new CustomEvent('gz:paper-quick-order', {
+          detail: { symbol: resolved.symbol, price: resolved.price, side: 'long' },
+        })
+      );
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-paper-quick-sell',
+    target: 'context:body',
+    icon: 'paper-sell',
+    order: -97,
+    get label() {
+      return dynamicPaperSellLabel;
+    },
+    when: (ctx) => {
+      if (orderflowReplayActive) return false;
+      if (resolveHoveredDrawingDoc(ctx) != null) return false;
+      const resolved = resolveAlertContextTarget(ctx);
+      if (!resolved) return false;
+      lastPaperMenuTarget = { symbol: resolved.symbol, price: resolved.price };
+      dynamicPaperSellLabel = `模拟卖出 @ ${formatAlertPrice(resolved.price)}`;
+      return true;
+    },
+    run: (ctx) => {
+      const resolved = resolveAlertContextTarget(ctx) ?? lastPaperMenuTarget;
+      if (!resolved) return;
+      window.dispatchEvent(
+        new CustomEvent('gz:paper-quick-order', {
+          detail: { symbol: resolved.symbol, price: resolved.price, side: 'short' },
+        })
+      );
+    },
+  });
 
   let lastHoveredContextDrawingId: string | null = null;
   let dynamicLockLabel = '锁定绘图';

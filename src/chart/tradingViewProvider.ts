@@ -400,6 +400,48 @@ class TvStreamHub {
 const liveCatalogCache = new Map<string, { at: number; items: SymbolDescriptor[] }>();
 const tvStreamHub = new TvStreamHub();
 
+export function subscribeLiveCandles(
+  symbol: string,
+  timeframe: string,
+  cb: (bar: OHLCV) => void
+): Unsubscribe {
+  return tvStreamHub.subscribe(toFullTvSymbol(symbol), normalizeTf(timeframe), cb);
+}
+
+export async function fetchCatchupBars(
+  symbol: string,
+  timeframe: string,
+  fromMs: number,
+  toMs = Date.now()
+): Promise<OHLCV[]> {
+  const fullSym = toFullTvSymbol(symbol);
+  if (!fullSym || !Number.isFinite(fromMs) || fromMs >= toMs) return [];
+  const tvTf = normalizeTf(timeframe);
+  const params = new URLSearchParams({
+    symbol: fullSym,
+    timeframe: tvTf,
+    from: String(Math.floor(fromMs / 1000)),
+    to: String(Math.floor(toMs / 1000)),
+    limit: '1000',
+  });
+  try {
+    const res = await fetch(`/api/market/candles?${params.toString()}`);
+    if (res.status === 429) {
+      await parseRateLimitResponse(res);
+      return [];
+    }
+    if (!res.ok) return [];
+    const json = (await res.json()) as { bars?: OHLCV[] };
+    const bars = Array.isArray(json.bars) ? json.bars : [];
+    return bars
+      .filter((b) => b && Number.isFinite(b.time) && Number.isFinite(b.close))
+      .slice()
+      .sort((a, b) => a.time - b.time);
+  } catch {
+    return [];
+  }
+}
+
 export class TradingViewProvider implements DataProvider {
   private readonly exchangePrefix: string;
   private readonly catalog: SymbolDescriptor[];

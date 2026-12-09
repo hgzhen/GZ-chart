@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CalendarClock,
+  CandlestickChart,
   Check,
   ChevronDown,
   ChevronUp,
@@ -34,6 +35,9 @@ interface WorkspaceTabStripProps {
   isFootprint: boolean;
   showDom: boolean;
   replayOpen: boolean;
+  paperOpen: boolean;
+  paperPositionCount?: number;
+  paperUnrealizedPnl?: number;
   historicalActive?: boolean;
   onSelectTab: (id: string) => void;
   onAddTab: (customName?: string) => void;
@@ -44,6 +48,7 @@ interface WorkspaceTabStripProps {
   onToggleFootprint: () => void;
   onToggleDom: () => void;
   onToggleReplay: () => void;
+  onTogglePaper: () => void;
   onOpenGoToTime: () => void;
   onOpenSettings: () => void;
   onOpenAskAi: () => void;
@@ -73,6 +78,9 @@ export function WorkspaceTabStrip({
   isFootprint,
   showDom,
   replayOpen,
+  paperOpen,
+  paperPositionCount = 0,
+  paperUnrealizedPnl = 0,
   historicalActive = false,
   onSelectTab,
   onAddTab,
@@ -83,6 +91,7 @@ export function WorkspaceTabStrip({
   onToggleFootprint,
   onToggleDom,
   onToggleReplay,
+  onTogglePaper,
   onOpenGoToTime,
   onOpenSettings,
   onOpenAskAi,
@@ -511,6 +520,19 @@ export function WorkspaceTabStrip({
         >
           <Rewind size={12} />
           <span>{replayOpen ? '回放 ✓' : '回放'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="ws-paper-trade-btn"
+          className={`of-chip of-pt-top-chip ${paperOpen && !replayOpen ? 'active' : ''} ${
+            paperPositionCount > 0 ? (paperUnrealizedPnl >= 0 ? 'has-pos-up' : 'has-pos-down') : ''
+          }`}
+          onClick={onTogglePaper}
+          title="虚拟账户实时模拟交易面板（支持多品种后台撮合、杠杆与滑点设置）"
+        >
+          <CandlestickChart size={12} />
+          <span>模拟交易{paperPositionCount > 0 ? ` (${paperPositionCount})` : ''}</span>
         </button>
 
         <button

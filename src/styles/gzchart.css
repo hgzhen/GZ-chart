@@ -5392,3 +5392,114 @@ html[data-of-theme='light'] .gz-tv-dsp-tab[aria-selected='true'] {
   background: #1e53e5 !important;
   border-color: #1e53e5 !important;
 }
+
+/* Live Paper Trading Topbar Chip & Bottom Panel */
+.of-pt-top-chip.has-pos-up {
+  border-color: rgba(8, 153, 129, 0.55);
+  color: var(--of-up);
+}
+
+.of-pt-top-chip.has-pos-down {
+  border-color: rgba(242, 54, 69, 0.55);
+  color: var(--of-down);
+}
+
+.of-paper-panel.expanded {
+  height: 332px;
+}
+
+.of-pt-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.of-pt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: rgba(41, 98, 255, 0.14);
+  border: 1px solid rgba(41, 98, 255, 0.35);
+  color: var(--of-accent, #2962ff);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.of-pt-badge small {
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.of-pt-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--of-up);
+  box-shadow: 0 0 0 2px rgba(8, 153, 129, 0.22);
+}
+
+.of-pt-win-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.of-pt-hint {
+  font-size: 10px;
+  color: var(--of-accent, #2962ff);
+  margin-top: 1px;
+}
+
+.of-pt-margin-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--of-surface);
+  color: var(--of-text-muted);
+}
+
+.of-pt-margin-preview.warn {
+  background: rgba(242, 54, 69, 0.14);
+  color: var(--of-down);
+}
+
+.of-pt-sym-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--of-text-strong);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline dotted rgba(148, 163, 184, 0.45);
+  text-underline-offset: 2px;
+}
+
+.of-pt-sym-link:hover {
+  color: var(--of-accent, #2962ff);
+}
+
+.of-pt-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.of-pt-chips-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
