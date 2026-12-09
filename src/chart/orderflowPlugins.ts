@@ -552,6 +552,183 @@ export function registerOrderflowPlugins() {
     return [];
   };
 
+  const resolveHoveredDrawingDoc = (ctx: WidgetContext): SerializedDrawingDoc | null => {
+    const chart = ctx.chart;
+    if (!chart?.drawings?.supported) return null;
+    const hoveredApi = (
+      chart.drawings as unknown as {
+        hovered?: () => { id?: string } | null;
+      }
+    ).hovered?.();
+    if (hoveredApi?.id) {
+      const match = chart.drawings.all().find((d) => d.id === hoveredApi.id);
+      if (match) return match;
+    }
+    const rendererAny = chart.renderer as unknown as {
+      renderer?: { userDrawings?: { hoveredId?: string | null } };
+      userDrawings?: { hoveredId?: string | null };
+    };
+    const ctrlAny = (
+      chart.drawings as unknown as { ctrl?: { port?: { hoveredId?: string | null } | null } }
+    ).ctrl;
+    const hoveredId =
+      ctrlAny?.port?.hoveredId ??
+      rendererAny?.renderer?.userDrawings?.hoveredId ??
+      rendererAny?.userDrawings?.hoveredId ??
+      null;
+    if (!hoveredId) return null;
+    return chart.drawings.all().find((d) => d.id === hoveredId) ?? null;
+  };
+
+  let lastHoveredContextDrawingId: string | null = null;
+  let dynamicLockLabel = '锁定绘图';
+  registerIcon(
+    'gz-hide-doc',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2l12 12"/><path d="M6.6 4.2A7.2 7.2 0 0 1 8 4c3.6 0 6.1 4 6.1 4a11.3 11.3 0 0 1-1.9 2.5"/><path d="M9.9 11.7A6.7 6.7 0 0 1 8 12c-3.6 0-6.1-4-6.1-4a11.4 11.4 0 0 1 2.4-2.8"/></svg>'
+  );
+
+  const resolveContextActionDrawing = (ctx: WidgetContext): SerializedDrawingDoc | null => {
+    const hovered = resolveHoveredDrawingDoc(ctx);
+    if (hovered) {
+      lastHoveredContextDrawingId = hovered.id;
+      return hovered;
+    }
+    if (!lastHoveredContextDrawingId || !ctx.chart?.drawings?.supported) return null;
+    return ctx.chart.drawings.all().find((d) => d.id === lastHoveredContextDrawingId) ?? null;
+  };
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-settings',
+    target: 'context:body',
+    icon: 'gear',
+    order: -120,
+    label: '绘图设置…',
+    when: (ctx) => {
+      const hovered = resolveHoveredDrawingDoc(ctx);
+      lastHoveredContextDrawingId = hovered ? hovered.id : null;
+      return hovered != null;
+    },
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      const drawings = ctx.chart?.drawings as unknown as {
+        openSettings?: (id: string) => void;
+      };
+      if (!d || !ctx.chart?.drawings) return;
+      drawings.openSettings?.(d.id);
+      window.setTimeout(() => {
+        const panel = (
+          ctx.chart as unknown as {
+            drawings?: {
+              ctrl?: {
+                port?: {
+                  popup?: { openPanel?: () => void };
+                };
+              };
+            };
+          }
+        )?.drawings?.ctrl?.port?.popup;
+        panel?.openPanel?.();
+      }, 0);
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-clone',
+    target: 'context:body',
+    icon: 'clone',
+    order: -115,
+    label: '克隆绘图',
+    when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      if (d) ctx.chart?.drawings.clone(d.id);
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-front',
+    target: 'context:body',
+    icon: 'bring-front',
+    order: -110,
+    label: '置于顶层',
+    when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      const drawings = ctx.chart?.drawings as unknown as {
+        bringToFront?: (id: string) => void;
+      };
+      if (d) drawings.bringToFront?.(d.id);
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-back',
+    target: 'context:body',
+    icon: 'send-back',
+    order: -105,
+    label: '置于底层',
+    when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      const drawings = ctx.chart?.drawings as unknown as {
+        sendToBack?: (id: string) => void;
+      };
+      if (d) drawings.sendToBack?.(d.id);
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-hide',
+    target: 'context:body',
+    icon: 'gz-hide-doc',
+    order: -100,
+    label: '隐藏绘图',
+    when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      const drawings = ctx.chart?.drawings as unknown as {
+        show?: (id: string, visible: boolean) => void;
+      };
+      if (d) drawings.show?.(d.id, false);
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-lock',
+    target: 'context:body',
+    icon: 'lock',
+    order: -95,
+    get label() {
+      return dynamicLockLabel;
+    },
+    when: (ctx) => {
+      const d = resolveHoveredDrawingDoc(ctx);
+      if (!d) return false;
+      dynamicLockLabel = d.locked ? '解锁绘图' : '锁定绘图';
+      return true;
+    },
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      const drawings = ctx.chart?.drawings as unknown as {
+        lock?: (id: string, locked: boolean) => void;
+      };
+      if (d) drawings.lock?.(d.id, !d.locked);
+    },
+  });
+
+  registerWidgetAction({
+    id: 'gz-ctx-drawing-delete',
+    target: 'context:body',
+    icon: 'trash',
+    order: -75,
+    label: '删除绘图',
+    when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
+    run: (ctx) => {
+      const d = resolveContextActionDrawing(ctx);
+      if (d) ctx.chart?.drawings.remove(d.id);
+    },
+  });
+
   registerWidgetAction({
     id: 'gz-copy-context-drawing',
     target: 'context:body',

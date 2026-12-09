@@ -45,6 +45,8 @@ import { wireCustomTimeframeMenu } from './customTimeframes';
 import { createSyncedVelaStorage, notifySyncedStorageChange } from './cloudSync';
 import { installDrawingShiftSnap } from './drawingShiftSnap';
 import { installDrawingLineLabel } from './drawingLineLabel';
+import { installDrawingTvStyle } from './drawingTvStyle';
+import { installDrawingTvInteraction } from './drawingTvInteraction';
 
 export interface ActiveMarketInfo {
   symbol: string;
@@ -629,6 +631,8 @@ export function VelaHost({
     const unsubShiftTracker = attachShiftKeyTracker();
     const disposeDrawingShiftSnap = installDrawingShiftSnap(ws);
     const disposeDrawingLineLabel = installDrawingLineLabel(ws);
+    const disposeDrawingTvStyle = installDrawingTvStyle(ws);
+    const disposeDrawingTvInteraction = installDrawingTvInteraction(ws, el);
     const drawingClipboard = createDrawingClipboardManager(ws, {
       onPasted: (cell) => posCtl.installLockOnExisting(cell),
     });
@@ -651,6 +655,8 @@ export function VelaHost({
       window.removeEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
       disposeCustomTimeframes();
       drawingClipboard.dispose();
+      disposeDrawingTvInteraction();
+      disposeDrawingTvStyle();
       disposeDrawingLineLabel();
       disposeDrawingShiftSnap();
       unsubShiftTracker();
