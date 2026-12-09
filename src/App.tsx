@@ -2579,6 +2579,7 @@ export function App() {
       />
       <SymbolSearchModal
         open={symbolSearch.open}
+        activeSymbol={marketInfo.symbol}
         initialQuery={symbolSearch.query}
         initialSource={symbolSearch.source}
         initialCategory={symbolSearch.category}

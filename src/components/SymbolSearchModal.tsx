@@ -1,19 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, Loader2, Plus, Search, Star, X } from 'lucide-react';
-import { toVelaTvSymbol } from '../chart/tradingViewProvider';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Loader2, Search, Star, X } from 'lucide-react';
+import { sameTvSymbol, toFullTvSymbol, toVelaTvSymbol } from '../chart/tradingViewProvider';
 import {
   CATEGORY_TABS_BY_SOURCE,
   SOURCE_TABS,
   searchHitToWatchlistItem,
   useWatchlist,
   type CategoryCountsMap,
+  type MarketCategory,
   type MarketCategoryFilter,
   type MarketSourceFilter,
   type SearchSymbolHit,
+  type WatchlistItem,
 } from '../chart/watchlistStore';
 
 export interface SymbolSearchModalProps {
   open: boolean;
+  activeSymbol?: string;
   initialQuery: string;
   initialSource?: MarketSourceFilter;
   initialCategory?: MarketCategoryFilter;
@@ -25,21 +28,141 @@ export interface SymbolSearchModalProps {
   onSelectSymbol: (symbol: string) => void;
 }
 
-function getSourceBadgeText(hit: SearchSymbolHit): { text: string; tone: string } {
-  if (hit.market === 'ctrader' || hit.exchange === 'ICMARKETS') {
-    return { text: 'IC Markets', tone: 'ctrader' };
+type ModalCategoryTab = 'favorites' | MarketCategoryFilter;
+
+interface RenderedSection {
+  key: string;
+  title: string;
+  items: SearchSymbolHit[];
+}
+
+const RECENT_SYMBOLS_KEY = 'gzchart-recent-symbols-v1';
+const MAX_RECENT_SYMBOLS = 5;
+
+function loadRecentSymbols(): SearchSymbolHit[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_SYMBOLS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is SearchSymbolHit => Boolean(x && typeof x.symbol === 'string' && typeof x.exchange === 'string'))
+      .slice(0, MAX_RECENT_SYMBOLS);
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentSymbol(hit: SearchSymbolHit): SearchSymbolHit[] {
+  const canonical = toFullTvSymbol(toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol));
+  const cur = loadRecentSymbols();
+  const next = [
+    hit,
+    ...cur.filter((item) => toFullTvSymbol(toVelaTvSymbol(item.prefix || item.exchange, item.symbol)) !== canonical),
+  ].slice(0, MAX_RECENT_SYMBOLS);
+  try {
+    window.localStorage.setItem(RECENT_SYMBOLS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+function getSourceMeta(hit: SearchSymbolHit): { label: string; short: string; tone: string } {
+  if (hit.market === 'ctrader' || hit.exchange === 'ICMARKETS' || hit.prefix === 'ICMARKETS') {
+    return { label: 'IC Markets', short: 'IC', tone: 'ctrader' };
   }
   if (hit.market === 'um') {
-    return { text: 'Binance 合约', tone: 'futures' };
+    return { label: 'Binance 合约', short: 'BN', tone: 'futures' };
   }
   if (hit.market === 'cm') {
-    return { text: '币本位合约', tone: 'futures' };
+    return { label: 'Binance 币本位', short: 'BN', tone: 'futures' };
   }
-  return { text: 'Binance 现货', tone: 'spot' };
+  return { label: 'Binance 现货', short: 'BN', tone: 'spot' };
+}
+
+function getSourceLabelForDropdown(id: MarketSourceFilter): string {
+  if (id === 'all') return '全部来源';
+  return SOURCE_TABS.find((t) => t.id === id)?.label ?? '全部来源';
+}
+
+function getSymbolAvatarStyle(hit: SearchSymbolHit): { bg: string; label: string } {
+  const ticker = (hit.ticker || hit.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  let short = ticker.slice(0, 2) || '??';
+  if (ticker.startsWith('XAU')) short = 'AU';
+  else if (ticker.startsWith('XAG')) short = 'AG';
+  else if (ticker.startsWith('BTC')) short = '₿';
+  else if (ticker.startsWith('ETH')) short = 'Ξ';
+  else if (ticker.startsWith('USTEC') || ticker.startsWith('NAS')) short = 'ND';
+  else if (ticker.startsWith('US500') || ticker.startsWith('SPX')) short = 'SP';
+  else if (ticker.startsWith('US30')) short = '30';
+  else if (hit.category === 'forex' && ticker.length >= 6) short = ticker.slice(0, 3);
+
+  const palette: Record<MarketCategory, string> = {
+    crypto: '#D97706',
+    stock: '#2563EB',
+    tradfi: '#4F46E5',
+    index: '#0284C7',
+    forex: '#0D9488',
+    metal: '#B45309',
+    commodity: '#475569',
+  };
+  const bg = (hit.category && palette[hit.category]) || '#3B82F6';
+  return { bg, label: short };
+}
+
+function watchlistItemToSearchHit(item: WatchlistItem): SearchSymbolHit {
+  const full = toFullTvSymbol(item.symbol);
+  const idx = full.indexOf(':');
+  const exchange = idx !== -1 ? full.slice(0, idx) : 'BINANCE';
+  const ticker = idx !== -1 ? full.slice(idx + 1) : full;
+  const market: SearchSymbolHit['market'] =
+    item.marketKind === 'ctrader'
+      ? 'ctrader'
+      : item.marketKind === 'spot'
+        ? 'spot'
+        : ticker.includes('_PERP')
+          ? 'cm'
+          : 'um';
+
+  return {
+    symbol: full,
+    ticker: item.display || ticker,
+    exchange,
+    prefix: exchange,
+    market,
+    category: item.category,
+    categoryLabel: item.categoryLabel,
+    type: item.category,
+    description: `${item.display || ticker} · ${item.venue}`,
+  };
+}
+
+function hitMatchesSource(hit: SearchSymbolHit, source: MarketSourceFilter): boolean {
+  if (source === 'all') return true;
+  if (source === 'ctrader') {
+    return hit.market === 'ctrader' || hit.exchange === 'ICMARKETS' || hit.prefix === 'ICMARKETS';
+  }
+  if (source === 'futures') {
+    return hit.market === 'um' || hit.market === 'cm';
+  }
+  if (source === 'spot') {
+    return hit.market === 'spot';
+  }
+  return true;
+}
+
+function fuzzyMatchHit(hit: SearchSymbolHit, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const haystack = `${hit.ticker || ''} ${hit.symbol} ${hit.description} ${hit.categoryLabel || ''} ${hit.exchange}`.toLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
 }
 
 export function SymbolSearchModal({
   open,
+  activeSymbol = '',
   initialQuery,
   initialSource = 'all',
   initialCategory = 'all',
@@ -50,32 +173,39 @@ export function SymbolSearchModal({
   onClose,
   onSelectSymbol,
 }: SymbolSearchModalProps) {
-  const { hasSymbol, getItem, toggleItem } = useWatchlist();
+  const { items: watchlistItems, hasSymbol, getItem, toggleItem } = useWatchlist();
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<MarketSourceFilter>(initialSource);
-  const [category, setCategory] = useState<MarketCategoryFilter>(initialCategory);
+  const [category, setCategory] = useState<ModalCategoryTab>(initialCategory);
   const [hits, setHits] = useState<SearchSymbolHit[]>([]);
   const [counts, setCounts] = useState<CategoryCountsMap>({});
   const [loading, setLoading] = useState(false);
   const [highlighted, setHighlighted] = useState(0);
+  const [recentHits, setRecentHits] = useState<SearchSymbolHit[]>(() =>
+    typeof window !== 'undefined' ? loadRecentSymbols() : []
+  );
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const sourceMenuRef = useRef<HTMLDivElement | null>(null);
   const prevOpenRef = useRef(false);
   const prevSourceRef = useRef(source);
   const prevCategoryRef = useRef(category);
 
-  // Sync open state & initial filters when opened (and support keyboard-seeded appends)
+  // Sync open state & initial filters when opened (including type-to-search seeding)
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       const nextSource = initialSource || 'all';
       const allowedCats = CATEGORY_TABS_BY_SOURCE[nextSource].map((c) => c.id);
-      const nextCat =
+      const nextCat: ModalCategoryTab =
         initialCategory && allowedCats.includes(initialCategory) ? initialCategory : 'all';
       setSource(nextSource);
       setCategory(nextCat);
-      setQuery((initialQuery || '').toUpperCase());
+      setQuery(initialQuery || '');
       setHighlighted(0);
+      setSourceMenuOpen(false);
+      setRecentHits(loadRecentSymbols());
       prevSourceRef.current = nextSource;
       prevCategoryRef.current = nextCat;
       window.setTimeout(() => {
@@ -83,15 +213,32 @@ export function SymbolSearchModal({
         const len = inputRef.current?.value.length ?? 0;
         inputRef.current?.setSelectionRange(len, len);
       }, 0);
-    } else if (open && initialQuery && initialQuery.toUpperCase() !== query) {
-      setQuery(initialQuery.toUpperCase());
+    } else if (open && initialQuery && initialQuery !== query) {
+      setQuery(initialQuery);
     }
     prevOpenRef.current = open;
   }, [open, initialQuery, initialSource, initialCategory]);
 
-  // Fetch categorized results from unified /api/market/search (works with empty query too)
+  // Close source dropdown on outside click
+  useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (sourceMenuRef.current && !sourceMenuRef.current.contains(e.target as Node)) {
+        setSourceMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    return () => window.removeEventListener('mousedown', onMouseDown);
+  }, [sourceMenuOpen]);
+
+  // Fetch categorized results from unified /api/market/search (skip HTTP when viewing ★ 收藏 tab)
   useEffect(() => {
     if (!open) return;
+    if (category === 'favorites') {
+      setLoading(false);
+      setHighlighted(0);
+      return;
+    }
 
     const tabChanged =
       prevSourceRef.current !== source || prevCategoryRef.current !== category;
@@ -99,7 +246,7 @@ export function SymbolSearchModal({
     prevCategoryRef.current = category;
 
     const controller = new AbortController();
-    const delayMs = tabChanged || !query.trim() ? 0 : 160;
+    const delayMs = tabChanged || !query.trim() ? 0 : 140;
     setLoading(true);
 
     const timer = window.setTimeout(async () => {
@@ -152,27 +299,93 @@ export function SymbolSearchModal({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (sourceMenuOpen) {
+          setSourceMenuOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+  }, [open, onClose, sourceMenuOpen]);
+
+  // Build visible sections + flat selectable index map for seamless ↑ / ↓ / Enter navigation
+  const { sections, flatEntries } = useMemo(() => {
+    const outSections: RenderedSection[] = [];
+
+    if (category === 'favorites') {
+      const favHits = watchlistItems
+        .map(watchlistItemToSearchHit)
+        .filter((hit) => hitMatchesSource(hit, source) && fuzzyMatchHit(hit, query));
+      if (favHits.length > 0) {
+        outSections.push({ key: 'favorites', title: '收藏的代码', items: favHits });
+      }
+    } else {
+      const showRecent = !query.trim() && category === 'all';
+      const filteredRecent = showRecent
+        ? recentHits.filter((hit) => hitMatchesSource(hit, source))
+        : [];
+      const recentSet = new Set(
+        filteredRecent.map((h) => toFullTvSymbol(toVelaTvSymbol(h.prefix || h.exchange, h.symbol)))
+      );
+
+      if (filteredRecent.length > 0) {
+        outSections.push({ key: 'recent', title: '最近的代码', items: filteredRecent });
+      }
+
+      const mainItems =
+        recentSet.size > 0
+          ? hits.filter(
+              (h) => !recentSet.has(toFullTvSymbol(toVelaTvSymbol(h.prefix || h.exchange, h.symbol)))
+            )
+          : hits;
+
+      if (mainItems.length > 0) {
+        const catLabel =
+          category === 'all'
+            ? '全部'
+            : CATEGORY_TABS_BY_SOURCE[source]?.find((c) => c.id === category)?.label ?? '全部';
+        outSections.push({ key: 'main', title: catLabel, items: mainItems });
+      }
+    }
+
+    const flat = outSections.flatMap((s) => s.items);
+    return { sections: outSections, flatEntries: flat };
+  }, [category, watchlistItems, source, query, recentHits, hits]);
+
+  useEffect(() => {
+    if (highlighted >= flatEntries.length && flatEntries.length > 0) {
+      setHighlighted(flatEntries.length - 1);
+    }
+  }, [highlighted, flatEntries.length]);
 
   if (!open) return null;
 
-  const categoryTabs = CATEGORY_TABS_BY_SOURCE[source] || CATEGORY_TABS_BY_SOURCE.all;
+  const rawCategories = CATEGORY_TABS_BY_SOURCE[source] || CATEGORY_TABS_BY_SOURCE.all;
+  // Filter to real categories with non-zero counts (once counts exist) so zero-count tabs never appear
+  const visibleCategories = rawCategories.filter((cat) => {
+    if (cat.id === 'all') return false;
+    const cnt = counts[cat.id];
+    return cnt === undefined || cnt > 0;
+  });
 
   const handleSourceChange = (nextSource: MarketSourceFilter) => {
     setSource(nextSource);
-    const allowed = CATEGORY_TABS_BY_SOURCE[nextSource].map((c) => c.id);
-    if (!allowed.includes(category)) {
-      setCategory('all');
+    setSourceMenuOpen(false);
+    if (category !== 'favorites' && category !== 'all') {
+      const allowed = CATEGORY_TABS_BY_SOURCE[nextSource].map((c) => c.id);
+      if (!allowed.includes(category)) {
+        setCategory('all');
+      }
     }
   };
 
   const handleSelectHit = (hit: SearchSymbolHit) => {
     const velaSym = toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol);
+    if (!pickOverride) {
+      setRecentHits(recordRecentSymbol(hit));
+    }
     onClose();
     if (pickOverride) {
       pickOverride(velaSym);
@@ -182,8 +395,8 @@ export function SymbolSearchModal({
   };
 
   const moveHighlight = (delta: number) => {
-    if (hits.length === 0) return;
-    const nextIdx = Math.min(hits.length - 1, Math.max(0, highlighted + delta));
+    if (flatEntries.length === 0) return;
+    const nextIdx = Math.min(flatEntries.length - 1, Math.max(0, highlighted + delta));
     setHighlighted(nextIdx);
     const rowEl = listRef.current?.querySelector(`[data-hit-idx="${nextIdx}"]`);
     if (rowEl instanceof HTMLElement) {
@@ -191,162 +404,202 @@ export function SymbolSearchModal({
     }
   };
 
+  let runningIdx = 0;
+
   return (
     <div
-      className="of-modal-backdrop"
+      className="of-modal-backdrop tvs-backdrop"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className="of-modal of-symsearch-modal"
+        className="tvs-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="品种搜索"
+        aria-label="代码搜索"
         data-testid="symbol-search-modal"
       >
-        <div className="of-symsearch-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--of-text-strong)' }}>
-              {pickOverride ? '选择指标参考标的' : watchlistOnlyHint ? '添加自选标的' : '品种搜索'}
-            </span>
+        {/* 1. Header (NO bottom border) */}
+        <div className="tvs-header">
+          <div className="tvs-header-left">
+            <h2 className="tvs-title">
+              {pickOverride ? '选择指标代码' : watchlistOnlyHint ? '添加自选代码' : '代码搜索'}
+            </h2>
             {targetGroupName && !pickOverride && (
-              <span className="of-symsearch-group-tag" data-testid="symsearch-target-group">
+              <span className="tvs-group-tag" data-testid="symsearch-target-group">
                 加入分类: {targetGroupName}
               </span>
             )}
-            <span className="of-symsearch-stat of-mono">
-              {loading ? '加载中...' : `${hits.length}${counts[category] ? ` / ${counts[category]}` : ''} 个标的`}
-            </span>
           </div>
           <button
             type="button"
-            className="of-ws-icon-btn"
+            className="tvs-close-btn"
+            data-testid="symbol-search-close"
             onClick={onClose}
+            aria-label="关闭搜索弹窗"
             title="关闭 (Esc)"
           >
-            <X size={16} />
+            <X size={20} strokeWidth={1.75} />
           </button>
         </div>
 
-        <div className="of-symsearch-controls">
-          <div className="of-symsearch-input-wrap">
-            <Search size={15} style={{ color: 'var(--of-text-muted)', flexShrink: 0 }} />
-            <input
-              ref={inputRef}
-              className="of-symsearch-input"
-              data-testid="symbol-search-input"
-              placeholder="输入代码、名称或中文关键词 (如 BTC, TSLA, NVDA, USTEC, 黄金, 原油)..."
-              spellCheck={false}
-              value={query}
-              onChange={(e) => setQuery(e.target.value.toUpperCase())}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') {
+        {/* 2. Search Bar (no fake formula buttons; clear button + ESC hint) */}
+        <div className="tvs-search-wrap">
+          <Search size={18} strokeWidth={1.8} className="tvs-search-icon" />
+          <input
+            ref={inputRef}
+            className="tvs-search-input"
+            data-testid="symbol-search-input"
+            placeholder="搜索代码..."
+            spellCheck={false}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                moveHighlight(1);
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                moveHighlight(-1);
+              } else if (e.key === 'Enter') {
+                const pick = flatEntries[highlighted];
+                if (pick) {
                   e.preventDefault();
-                  moveHighlight(1);
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  moveHighlight(-1);
-                } else if (e.key === 'Enter') {
-                  const pick = hits[highlighted];
-                  if (pick) {
-                    e.preventDefault();
-                    handleSelectHit(pick);
-                  }
+                  handleSelectHit(pick);
                 }
+              }
+            }}
+          />
+          {loading && <Loader2 size={15} className="of-spin tvs-loader" />}
+          {query && (
+            <button
+              type="button"
+              className="tvs-clear-btn"
+              data-testid="symbol-search-clear"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
               }}
-            />
-            {loading && <Loader2 size={14} className="of-spin" style={{ color: 'var(--of-accent)' }} />}
-            {query && (
-              <button
-                type="button"
-                className="of-ws-icon-btn"
-                onClick={() => {
-                  setQuery('');
-                  inputRef.current?.focus();
-                }}
-                title="清空搜索"
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
+              title="清空搜索"
+              aria-label="清空搜索"
+            >
+              <X size={14} />
+            </button>
+          )}
+          <kbd className="tvs-esc-kbd">ESC</kbd>
+        </div>
 
-          <div className="of-symsearch-sources" role="tablist" aria-label="API 数据源筛选">
-            {SOURCE_TABS.map((tab) => (
+        {/* 3. Filter Pills + Right Source Dropdown */}
+        <div className="tvs-filters">
+          <div className="tvs-pills" role="tablist" aria-label="代码分类筛选">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category === 'favorites'}
+              data-testid="symsearch-cat-favorites"
+              className={`tvs-pill ${category === 'favorites' ? 'active' : ''}`}
+              onClick={() => {
+                setCategory('favorites');
+                if (listRef.current) listRef.current.scrollTop = 0;
+              }}
+            >
+              <Star size={12} className="tvs-pill-star" />
+              <span>收藏</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category === 'all'}
+              data-testid="symsearch-cat-all"
+              className={`tvs-pill ${category === 'all' ? 'active' : ''}`}
+              onClick={() => setCategory('all')}
+            >
+              全部
+            </button>
+
+            {visibleCategories.map((cat) => (
               <button
-                key={tab.id}
+                key={cat.id}
                 type="button"
                 role="tab"
-                aria-selected={source === tab.id}
-                data-testid={`symsearch-source-${tab.id}`}
-                className={`of-chip ${source === tab.id ? 'active' : ''}`}
-                onClick={() => handleSourceChange(tab.id)}
+                aria-selected={category === cat.id}
+                data-testid={`symsearch-cat-${cat.id}`}
+                className={`tvs-pill ${category === cat.id ? 'active' : ''}`}
+                onClick={() => setCategory(cat.id)}
               >
-                {tab.label}
+                {cat.label}
               </button>
             ))}
           </div>
 
-          <div className="of-symsearch-cats" role="tablist" aria-label="标的子分类筛选">
-            {categoryTabs.map((cat) => {
-              const cnt = counts[cat.id];
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={category === cat.id}
-                  data-testid={`symsearch-cat-${cat.id}`}
-                  className={`of-chip of-chip-sm ${category === cat.id ? 'active' : ''}`}
-                  onClick={() => setCategory(cat.id)}
-                >
-                  <span>{cat.label}</span>
-                  {typeof cnt === 'number' && cnt > 0 && (
-                    <span className="of-chip-count of-mono">{cnt}</span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="tvs-source-wrap" ref={sourceMenuRef}>
+            <button
+              type="button"
+              data-testid="symsearch-source-dropdown"
+              className={`tvs-pill tvs-source-btn ${source !== 'all' ? 'has-filter' : ''}`}
+              aria-haspopup="listbox"
+              aria-expanded={sourceMenuOpen}
+              onClick={() => setSourceMenuOpen((v) => !v)}
+            >
+              <span>{getSourceLabelForDropdown(source)}</span>
+              <ChevronDown size={14} strokeWidth={1.8} />
+            </button>
+
+            {sourceMenuOpen && (
+              <div className="tvs-source-menu" role="listbox" aria-label="选择数据源">
+                {SOURCE_TABS.map((tab) => {
+                  const label = tab.id === 'all' ? '全部来源' : tab.label;
+                  const active = source === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      data-testid={`symsearch-source-${tab.id}`}
+                      className={`tvs-source-opt ${active ? 'active' : ''}`}
+                      onClick={() => handleSourceChange(tab.id)}
+                    >
+                      <span>{label}</span>
+                      {active && <span className="tvs-source-dot" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        <div ref={listRef} className="of-symsearch-list">
-          {!loading && hits.length === 0 ? (
-            <div className="of-symsearch-empty">
-              {source === 'ctrader' && category === 'stock' && (counts.stock || 0) === 0 ? (
+        {/* 4. Scrollable Grouped List */}
+        <div ref={listRef} className="tvs-list">
+          {!loading && flatEntries.length === 0 ? (
+            <div className="tvs-empty">
+              {category === 'favorites' ? (
                 <>
-                  <div>当前 IC Markets cTrader 账户未启用股票 CFD 合约（已启用外汇 / 股指 / 贵金属 / 原油 / 加密）。</div>
-                  <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button
-                      type="button"
-                      className="of-btn of-btn-primary"
-                      onClick={() => {
-                        setSource('futures');
-                        setCategory('stock');
-                      }}
-                    >
-                      查看 Binance 美股永续合约
-                    </button>
-                    <button
-                      type="button"
-                      className="of-btn"
-                      onClick={() => {
-                        setSource('spot');
-                        setCategory('stock');
-                      }}
-                    >
-                      查看 Binance 现货股票代币
-                    </button>
+                  <div>
+                    {query.trim()
+                      ? `收藏夹中没有匹配「${query.trim()}」的代码。`
+                      : '暂无收藏代码，点击任意代码行右侧的 ☆ 即可添加到收藏。'}
                   </div>
+                  <button
+                    type="button"
+                    className="tvs-reset-btn"
+                    onClick={() => {
+                      setQuery('');
+                      setCategory('all');
+                    }}
+                  >
+                    浏览全部代码
+                  </button>
                 </>
               ) : (
                 <>
-                  <div>没有找到匹配的标的{query ? `「${query}」` : ''}。</div>
+                  <div>没有找到匹配的代码{query.trim() ? `「${query.trim()}」` : ''}。</div>
                   <button
                     type="button"
-                    className="of-btn"
-                    style={{ marginTop: 10 }}
+                    className="tvs-reset-btn"
                     onClick={() => {
                       setQuery('');
                       setSource('all');
@@ -359,73 +612,106 @@ export function SymbolSearchModal({
               )}
             </div>
           ) : (
-            hits.map((hit, idx) => {
-              const velaSym = toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol);
-              const existingItem = getItem(velaSym);
-              const inWatch = hasSymbol(velaSym);
-              const inTargetGroup = targetGroupId
-                ? (existingItem?.groupId ?? null) === targetGroupId
-                : inWatch;
-              const srcBadge = getSourceBadgeText(hit);
-              const tickerDisplay = hit.ticker || hit.symbol;
+            sections.map((section) => (
+              <div key={section.key} className="tvs-section" data-testid={`symsearch-section-${section.key}`}>
+                <div className="tvs-section-title">{section.title}</div>
+                {section.items.map((hit) => {
+                  const idx = runningIdx++;
+                  const velaSym = toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol);
+                  const existingItem = getItem(velaSym);
+                  const inWatch = hasSymbol(velaSym);
+                  const inTargetGroup = targetGroupId
+                    ? (existingItem?.groupId ?? null) === targetGroupId
+                    : inWatch;
+                  const srcMeta = getSourceMeta(hit);
+                  const avatar = getSymbolAvatarStyle(hit);
+                  const tickerDisplay = (hit.ticker || hit.symbol).toUpperCase();
+                  const isActiveChart = activeSymbol ? sameTvSymbol(velaSym, activeSymbol) : false;
+                  const isHighlighted = idx === highlighted;
 
-              return (
-                <div
-                  key={`${velaSym}-${idx}`}
-                  data-hit-idx={idx}
-                  data-testid={`symsearch-row-${tickerDisplay}`}
-                  className={`of-symsearch-row ${idx === highlighted ? 'highlighted' : ''}`}
-                  onMouseEnter={() => setHighlighted(idx)}
-                  onClick={() => handleSelectHit(hit)}
-                >
-                  <div className="of-symsearch-row-main">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className="of-symsearch-ticker of-mono">{tickerDisplay}</span>
-                      {inWatch && (
-                        <Star
-                          size={11}
-                          style={{ color: '#facc15', fill: '#facc15', flexShrink: 0 }}
+                  return (
+                    <div
+                      key={`${section.key}-${velaSym}-${idx}`}
+                      data-hit-idx={idx}
+                      data-testid={`symsearch-row-${tickerDisplay}`}
+                      className={`tvs-row ${isHighlighted ? 'highlighted' : ''} ${
+                        isActiveChart ? 'active-symbol' : ''
+                      }`}
+                      onMouseEnter={() => setHighlighted(idx)}
+                      onClick={() => handleSelectHit(hit)}
+                    >
+                      {isActiveChart && (
+                        <span
+                          className="tvs-active-bar"
+                          data-testid="symsearch-active-bar"
+                          aria-hidden="true"
                         />
                       )}
-                    </div>
-                    <div className="of-symsearch-desc">{hit.description}</div>
-                  </div>
 
-                  <div className="of-symsearch-badges">
-                    {hit.categoryLabel && (
-                      <span className="of-symsearch-badge cat">{hit.categoryLabel}</span>
-                    )}
-                    <span className={`of-symsearch-badge src-${srcBadge.tone}`}>
-                      {srcBadge.text}
-                    </span>
-                    {!pickOverride && (
-                      <button
-                        type="button"
-                        data-testid={`symsearch-watch-${tickerDisplay}`}
-                        className={`of-watch-toggle-btn ${inTargetGroup ? 'added' : ''}`}
-                        title={
-                          targetGroupId
-                            ? inTargetGroup
-                              ? `从分类「${targetGroupName}」移出`
-                              : inWatch
-                                ? `移动到分类「${targetGroupName}」`
-                                : `加入自选并归入「${targetGroupName}」`
-                            : inWatch
-                              ? '从自选移出'
-                              : '加入自选列表'
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleItem(searchHitToWatchlistItem(hit), targetGroupId || undefined);
-                        }}
-                      >
-                        {inTargetGroup ? <Check size={13} /> : <Plus size={13} />}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
+                      {/* Column 1 (220px fixed): 32x32 circular badge + uppercase ticker */}
+                      <div className="tvs-col-symbol">
+                        <span
+                          className="tvs-sym-avatar"
+                          style={{ background: avatar.bg }}
+                          aria-hidden="true"
+                        >
+                          {avatar.label}
+                        </span>
+                        <span className="tvs-ticker">{tickerDisplay}</span>
+                      </div>
+
+                      {/* Column 2 (1fr): description strictly aligned vertically */}
+                      <div className="tvs-col-desc" title={hit.description}>
+                        {hit.description}
+                      </div>
+
+                      {/* Column 3 (auto): category + source name + 20px circle + star */}
+                      <div className="tvs-col-meta">
+                        {hit.categoryLabel && (
+                          <span className="tvs-meta-cat">{hit.categoryLabel}</span>
+                        )}
+                        <span className="tvs-meta-src">{srcMeta.label}</span>
+                        <span
+                          className={`tvs-src-logo ${srcMeta.tone}`}
+                          aria-hidden="true"
+                        >
+                          {srcMeta.short}
+                        </span>
+                        {!pickOverride && (
+                          <button
+                            type="button"
+                            data-testid={`symsearch-watch-${tickerDisplay}`}
+                            className={`tvs-star-btn ${inTargetGroup ? 'starred' : ''}`}
+                            aria-label={inTargetGroup ? '取消收藏' : '加入收藏'}
+                            title={
+                              targetGroupId
+                                ? inTargetGroup
+                                  ? `从分类「${targetGroupName}」移出`
+                                  : inWatch
+                                    ? `移动到分类「${targetGroupName}」`
+                                    : `加入自选并归入「${targetGroupName}」`
+                                : inWatch
+                                  ? '取消收藏'
+                                  : '加入收藏'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleItem(searchHitToWatchlistItem(hit), targetGroupId || undefined);
+                            }}
+                          >
+                            <Star
+                              size={15}
+                              className="tvs-star-icon"
+                              fill={inTargetGroup ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))
           )}
         </div>
       </div>
