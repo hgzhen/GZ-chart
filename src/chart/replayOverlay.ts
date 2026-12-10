@@ -5,6 +5,11 @@ import {
 } from '@luxalgo/vela/plugin';
 import { normalizeBrokerSymbol, replayBroker, type ReplayBar } from './replayBroker';
 import { normalizePaperSymbol, paperBroker } from './paperBroker';
+import {
+  formatPositionPnlBadge,
+  paperDisplaySettings,
+  type TradeLabelAlignment,
+} from './paperDisplaySettings';
 
 let overlayRegistered = false;
 let overlayMode: 'replay' | 'paper' = 'paper';
@@ -88,7 +93,7 @@ function findBarIndexForTime(bars: readonly OHLCV[], timeMap: Map<number, number
   return ans;
 }
 
-function drawRightPill(
+function drawEdgePill(
   ctx: CanvasRenderingContext2D,
   plotWidth: number,
   y: number,
@@ -96,6 +101,7 @@ function drawRightPill(
   bottomClamp: number,
   text: string,
   bgColor: string,
+  align: TradeLabelAlignment = 'right',
   textColor = '#ffffff'
 ): void {
   const clampedY = Math.max(topClamp + 11, Math.min(bottomClamp - 11, y));
@@ -104,7 +110,7 @@ function drawRightPill(
   const padX = 7;
   const h = 19;
   const w = tw + padX * 2;
-  const x = Math.max(6, plotWidth - w - 8);
+  const x = align === 'left' ? 8 : Math.max(6, plotWidth - w - 8);
 
   ctx.save();
   ctx.fillStyle = bgColor;
@@ -154,16 +160,20 @@ export function registerReplayOverlayLayer(): void {
         const isReplayMode = overlayMode === 'replay';
         const normFn = isReplayMode ? normalizeBrokerSymbol : normalizePaperSymbol;
         const snap = isReplayMode ? replayBroker.getSnapshot() : paperBroker.getSnapshot();
+        const displayCfg = paperDisplaySettings.getSnapshot();
         const normSym = currentOverlaySymbol;
-        const positions = normSym
-          ? snap.positions.filter((p) => normFn(p.symbol) === normSym)
-          : [];
-        const pendingOrders = normSym
-          ? snap.pendingOrders.filter((o) => normFn(o.symbol) === normSym)
-          : [];
-        const closedTrades = normSym
-          ? snap.closedTrades.filter((t) => normFn(t.symbol) === normSym)
-          : [];
+        const positions =
+          displayCfg.showPositions && normSym
+            ? snap.positions.filter((p) => normFn(p.symbol) === normSym)
+            : [];
+        const pendingOrders =
+          displayCfg.showPendingOrders && normSym
+            ? snap.pendingOrders.filter((o) => normFn(o.symbol) === normSym)
+            : [];
+        const closedTrades =
+          displayCfg.showExecutionMarkers && normSym
+            ? snap.closedTrades.filter((t) => normFn(t.symbol) === normSym)
+            : [];
 
         if (positions.length === 0 && pendingOrders.length === 0 && closedTrades.length === 0) {
           ctx.restore();
@@ -188,14 +198,16 @@ export function registerReplayOverlayLayer(): void {
           const yEntry = coords.priceToY(pos.entryPrice, scale, bounds);
           const entryColor = pos.side === 'long' ? '#38bdf8' : '#f97316';
 
-          if (pos.tp !== undefined) {
+          if (pos.tp !== undefined && (displayCfg.showSlTpZones || displayCfg.showSlTpLines)) {
             const yTp = coords.priceToY(pos.tp, scale, bounds);
-            const bandTop = Math.min(yEntry, yTp);
-            const bandH = Math.abs(yTp - yEntry);
-            ctx.fillStyle = 'rgba(8, 153, 129, 0.09)';
-            ctx.fillRect(0, bandTop, plotWidth, bandH);
+            if (displayCfg.showSlTpZones) {
+              const bandTop = Math.min(yEntry, yTp);
+              const bandH = Math.abs(yTp - yEntry);
+              ctx.fillStyle = 'rgba(8, 153, 129, 0.09)';
+              ctx.fillRect(0, bandTop, plotWidth, bandH);
+            }
 
-            if (yTp >= bounds.top - 10 && yTp <= bottomEdge + 10) {
+            if (displayCfg.showSlTpLines && yTp >= bounds.top - 10 && yTp <= bottomEdge + 10) {
               ctx.save();
               ctx.strokeStyle = '#089981';
               ctx.lineWidth = 1.25;
@@ -205,26 +217,29 @@ export function registerReplayOverlayLayer(): void {
               ctx.lineTo(plotWidth, yTp);
               ctx.stroke();
               ctx.restore();
-              drawRightPill(
+              drawEdgePill(
                 ctx,
                 plotWidth,
                 yTp,
                 bounds.top,
                 bottomEdge,
                 `TP ${formatOverlayPrice(pos.tp)}`,
-                '#089981'
+                '#089981',
+                displayCfg.labelAlignment
               );
             }
           }
 
-          if (pos.sl !== undefined) {
+          if (pos.sl !== undefined && (displayCfg.showSlTpZones || displayCfg.showSlTpLines)) {
             const ySl = coords.priceToY(pos.sl, scale, bounds);
-            const bandTop = Math.min(yEntry, ySl);
-            const bandH = Math.abs(ySl - yEntry);
-            ctx.fillStyle = 'rgba(242, 54, 69, 0.10)';
-            ctx.fillRect(0, bandTop, plotWidth, bandH);
+            if (displayCfg.showSlTpZones) {
+              const bandTop = Math.min(yEntry, ySl);
+              const bandH = Math.abs(ySl - yEntry);
+              ctx.fillStyle = 'rgba(242, 54, 69, 0.10)';
+              ctx.fillRect(0, bandTop, plotWidth, bandH);
+            }
 
-            if (ySl >= bounds.top - 10 && ySl <= bottomEdge + 10) {
+            if (displayCfg.showSlTpLines && ySl >= bounds.top - 10 && ySl <= bottomEdge + 10) {
               ctx.save();
               ctx.strokeStyle = '#f23645';
               ctx.lineWidth = 1.25;
@@ -234,14 +249,15 @@ export function registerReplayOverlayLayer(): void {
               ctx.lineTo(plotWidth, ySl);
               ctx.stroke();
               ctx.restore();
-              drawRightPill(
+              drawEdgePill(
                 ctx,
                 plotWidth,
                 ySl,
                 bounds.top,
                 bottomEdge,
                 `SL ${formatOverlayPrice(pos.sl)}`,
-                '#f23645'
+                '#f23645',
+                displayCfg.labelAlignment
               );
             }
           }
@@ -256,25 +272,29 @@ export function registerReplayOverlayLayer(): void {
             ctx.stroke();
             ctx.restore();
 
-            const livePnl =
+            const pnlInfo =
               markPrice !== undefined
-                ? (isReplayMode
-                    ? replayBroker.calcPositionPnl(pos, markPrice)
-                    : paperBroker.calcPositionPnl(pos, markPrice)
-                  ).netEstPnl
-                : 0;
-            const pnlStr = `${livePnl >= 0 ? '+' : '-'}$${Math.abs(livePnl).toFixed(2)}`;
+                ? isReplayMode
+                  ? replayBroker.calcPositionPnl(pos, markPrice)
+                  : paperBroker.calcPositionPnl(pos, markPrice)
+                : { netEstPnl: 0, returnPct: 0, rNow: null };
+            const pnlStr = formatPositionPnlBadge(pnlInfo, displayCfg.pnlDisplayMode);
             const pillBg =
-              markPrice !== undefined ? (livePnl >= 0 ? '#089981' : '#f23645') : entryColor;
+              markPrice !== undefined
+                ? pnlInfo.netEstPnl >= 0
+                  ? '#089981'
+                  : '#f23645'
+                : entryColor;
 
-            drawRightPill(
+            drawEdgePill(
               ctx,
               plotWidth,
               yEntry,
               bounds.top,
               bottomEdge,
               `${pos.side === 'long' ? '多' : '空'} ${pos.qty} @ ${formatOverlayPrice(pos.entryPrice)} | ${pnlStr}`,
-              pillBg
+              pillBg,
+              displayCfg.labelAlignment
             );
           }
         }
@@ -295,14 +315,15 @@ export function registerReplayOverlayLayer(): void {
           ctx.restore();
 
           const labelPrefix = `${order.orderType === 'limit' ? '限价' : '突破'}${order.side === 'long' ? '多' : '空'}`;
-          drawRightPill(
+          drawEdgePill(
             ctx,
             plotWidth,
             yOrd,
             bounds.top,
             bottomEdge,
             `${labelPrefix} ${order.qty} @ ${formatOverlayPrice(order.price)}`,
-            '#d97706'
+            '#d97706',
+            displayCfg.labelAlignment
           );
         }
 
@@ -394,6 +415,7 @@ export function registerReplayOverlayLayer(): void {
       const unsubPaper = paperBroker.subscribe(() => {
         if (overlayMode === 'paper') redraw();
       });
+      const unsubDisplay = paperDisplaySettings.subscribe(redraw);
       modeListeners.add(redraw);
 
       return {
@@ -406,6 +428,7 @@ export function registerReplayOverlayLayer(): void {
         destroy() {
           unsubReplay();
           unsubPaper();
+          unsubDisplay();
           modeListeners.delete(redraw);
           canvas = null;
           lastArgs = null;

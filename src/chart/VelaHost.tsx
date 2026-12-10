@@ -30,6 +30,7 @@ import {
   mountSettingsTemplatesControl,
   persistActiveStyle,
 } from './chartTemplates';
+import { mountPaperTradingSettingsTab } from './paperSettingsTab';
 import {
   createHistoricalJumpManager,
   type ActiveHistoricalStatus,
@@ -534,6 +535,7 @@ export function VelaHost({
         syncThemeFromInternal,
         markProgrammaticChange
       );
+      mountPaperTradingSettingsTab(node);
     };
 
     const onSurfaceOpen = (ev: Event) => {

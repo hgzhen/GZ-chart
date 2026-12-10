@@ -67,6 +67,7 @@ const EXACT_SYNC_KEYS = new Set([
   'gzchart-replay-broker-v1',
   'gzchart-replay-saves-v1',
   'gzchart-paper-broker-v1',
+  'gzchart-paper-display-settings-v1',
   'gzchart-dpop-pos-v1',
 ]);
 
@@ -433,6 +434,7 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
   if (state.theme === 'light') return true;
   if (storage['gzchart-chart-templates-v1']) return true;
   if (storage['gzchart-active-style-v1']) return true;
+  if (storage['gzchart-paper-display-settings-v1']) return true;
 
   const summary = summarizeSyncState(state);
   if (

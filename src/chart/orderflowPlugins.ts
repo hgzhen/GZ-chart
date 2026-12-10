@@ -13,6 +13,7 @@ import {
   type SerializedDrawingDoc,
 } from './drawingClipboard';
 import { registerJumpHighlightLayer } from './jumpHighlightOverlay';
+import { paperDisplaySettings } from './paperDisplaySettings';
 import { registerReplayOverlayLayer } from './replayOverlay';
 import { toFullTvSymbol, tvPriceBus } from './tradingViewProvider';
 
@@ -607,6 +608,7 @@ export function registerOrderflowPlugins() {
     },
     when: (ctx) => {
       if (orderflowReplayActive) return false;
+      if (!paperDisplaySettings.getSnapshot().showContextQuickOrder) return false;
       if (resolveHoveredDrawingDoc(ctx) != null) return false;
       const resolved = resolveAlertContextTarget(ctx);
       if (!resolved) return false;
@@ -635,6 +637,7 @@ export function registerOrderflowPlugins() {
     },
     when: (ctx) => {
       if (orderflowReplayActive) return false;
+      if (!paperDisplaySettings.getSnapshot().showContextQuickOrder) return false;
       if (resolveHoveredDrawingDoc(ctx) != null) return false;
       const resolved = resolveAlertContextTarget(ctx);
       if (!resolved) return false;
