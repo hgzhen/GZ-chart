@@ -1044,8 +1044,8 @@ export function App() {
           cloud.revision > meta.lastSyncedRevision ||
           meta.lastSyncedUid !== user.id
         ) {
-          const isFromAgent =
-            typeof cloud.deviceId === 'string' && cloud.deviceId.startsWith('agent-mcp');
+          const isFromAgentActive = cloud.deviceId === 'agent-mcp';
+          const isFromAgentBg = cloud.deviceId === 'agent-mcp-bg';
           applyCloudSnapshot(
             user,
             cloud.state,
@@ -1054,9 +1054,13 @@ export function App() {
             cloud.clientHash,
             {
               mode: 'live',
-              fromAgent: isFromAgent,
+              fromAgent: isFromAgentActive,
               showToast: true,
-              toastMessage: isFromAgent ? '已自动同步 Agent 最新绘图与交易操作' : undefined,
+              toastMessage: isFromAgentActive
+                ? '已自动同步 Agent 最新绘图与交易操作'
+                : isFromAgentBg
+                  ? 'Agent 已更新后台工作区绘图'
+                  : undefined,
             }
           );
         }
@@ -2197,6 +2201,7 @@ export function App() {
     if (typeof window === 'undefined' || !tabId) return;
     const keys = [
       `gzchart-mkt-${tabId}`,
+      `gzchart-sym-drawings-${tabId}`,
       `gzchart-vp-sync-init:gzchart-mkt-${tabId}`,
       `dmcharts-mkt-${tabId}`,
       `dmcharts-vp-sync-init:dmcharts-mkt-${tabId}`,

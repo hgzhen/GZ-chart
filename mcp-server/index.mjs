@@ -26,16 +26,23 @@ function errResult(message) {
 
 async function apiFetch(pathname, opts = {}) {
   const requireAuth = opts.requireAuth !== false;
-  if (requireAuth && !TOKEN) {
-    throw new Error(
-      '缺少 GZCHART_TOKEN 环境变量。请在 GZchart 网页右上角「账号菜单 → Agent API Token」生成 Token 后填入 Antigravity mcp_config.json。'
-    );
+  if (requireAuth) {
+    if (!TOKEN) {
+      throw new Error(
+        '缺少 GZCHART_TOKEN 环境变量。请在 GZchart 网页左上角「账号菜单 → Agent API Token (MCP)」生成 Token 后填入 Antigravity mcp_config.json，并重载 MCP Server。'
+      );
+    }
+    if (!/^[\x21-\x7E]+$/.test(TOKEN)) {
+      throw new Error(
+        '当前 GZCHART_TOKEN 包含非法字符、空白或中文占位符（仅支持 ASCII 可打印字符，例如 gzpat_...）。请在 GZchart 网页左上角「账号菜单 → Agent API Token (MCP)」生成真实 Token，替换 mcp_config.json 中的 GZCHART_TOKEN 后重启/重载 MCP Server。'
+      );
+    }
   }
 
   const headers = {
     Accept: 'application/json',
     ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
-    ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
+    ...(requireAuth && TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
   };
 
   const url = `${BASE_URL}${pathname.startsWith('/') ? pathname : `/${pathname}`}`;
@@ -80,11 +87,12 @@ const DrawingItemSchema = z.object({
       'fibretracement',
       'text',
       'pricelabel',
+      'polyline',
       'position_long',
       'position_short',
     ])
     .describe(
-      '图形类型：trendline(趋势线,2锚点), ray(射线,2), extendedline(延长线,2), hline(水平线,1或price), hray(水平射线,1), vline(垂直线,1), box(矩形/OB/FVG,2), parallelchannel(平行通道,3), fibretracement(斐波那契,2), text(文本,1), pricelabel(价格标注,1), position_long(多头仓位,3或entryPrice/stopPrice/targetPrice), position_short(空头仓位,3或entryPrice/stopPrice/targetPrice)'
+      '图形类型：trendline(趋势线,2锚点), ray(射线,2), extendedline(延长线,2), hline(水平线,1或price), hray(水平射线,1), vline(垂直线,1), box(矩形/OB/FVG,2), parallelchannel(平行通道,3), fibretracement(斐波那契,2), text(文本,1), pricelabel(价格标注,1), polyline(多点折线/市场结构,>=2锚点), position_long(多头仓位,3或entryPrice/stopPrice/targetPrice), position_short(空头仓位,3或entryPrice/stopPrice/targetPrice)'
     ),
   anchors: z.array(AnchorSchema).optional().describe('锚点列表 [{ time, price }, ...]'),
   price: z.number().optional().describe('单价图形便捷字段（用于 hline / hray / pricelabel / text）'),
@@ -95,6 +103,10 @@ const DrawingItemSchema = z.object({
   entryTime: z.union([z.number(), z.string()]).optional().describe('仓位框便捷字段：起点时间'),
   endTime: z.union([z.number(), z.string()]).optional().describe('仓位框便捷字段：右边界时间'),
   label: z.string().optional().describe('可选线条居中文字标签 / 文本标注内容'),
+  textColor: z
+    .string()
+    .optional()
+    .describe('文字标签颜色（十六进制如 #000000；不填或传 "auto" 时自动随网页深/浅主题反色）'),
   lineColor: z.string().optional().describe('线条颜色（十六进制，默认 #2962FF）'),
   fillColor: z.string().optional().describe('填充色（用于 box / parallelchannel，如 rgba(41, 98, 255, 0.2)）'),
   lineWidth: z.number().min(1).max(8).optional().describe('线宽 1-8，默认 2'),
@@ -122,9 +134,16 @@ function wrap(handler) {
 server.registerTool(
   'get_chart_state',
   {
-    description: '获取当前 GZchart 活跃主图的品种、周期、画线数量、活跃警报数及虚拟模拟账户概览',
+    description:
+      '获取当前 GZchart 工作区列表 (tabs) 与目标/活跃主图的品种、周期、画线数量、活跃警报数及虚拟模拟账户概览',
+    inputSchema: {
+      workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID；不填默认当前激活工作区'),
+    },
   },
-  wrap(async () => apiFetch('/api/agent/state'))
+  wrap(async ({ workspace } = {}) => {
+    const qs = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+    return apiFetch(`/api/agent/state${qs}`);
+  })
 );
 
 server.registerTool(
@@ -209,20 +228,31 @@ server.registerTool(
 server.registerTool(
   'list_drawings',
   {
-    description: '查看当前活跃主图上的全部已有绘图（包含手动绘图与 Agent 绘图）',
+    description: '查看指定工作区（默认活跃工作区）与指定品种上的全部已有绘图（包含手动绘图与 Agent 绘图）',
+    inputSchema: {
+      workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID'),
+      symbol: z.string().optional().describe('可选品种代码（如 ICMARKETS:XAUUSD），可查看该品种隔离保存的绘图'),
+    },
   },
-  wrap(async () => apiFetch('/api/agent/drawings'))
+  wrap(async ({ workspace, symbol } = {}) => {
+    const qs = new URLSearchParams();
+    if (workspace) qs.set('workspace', workspace);
+    if (symbol) qs.set('symbol', symbol);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch(`/api/agent/drawings${suffix}`);
+  })
 );
 
 server.registerTool(
   'add_drawings',
   {
     description:
-      '向当前活跃主图批量添加结构化绘图并毫秒级推送到在线网页/桌面端渲染。若传入的 symbol/timeframe 与当前主图不同，会自动切换主图至该品种/周期后绘出。',
+      '向目标工作区（默认活跃工作区）主图批量添加结构化绘图并毫秒级推送到在线网页/桌面端渲染。指定 workspace 时仅更新该工作区而不打断用户当前正在浏览的标签页；传入不同 symbol/timeframe 时自动切换该工作区主图至目标品种并按品种独立隔离存储。',
     inputSchema: {
-      symbol: z.string().optional().describe('目标品种（如 ICMARKETS:XAUUSD）；传入且与主图不同时自动切过去画'),
+      workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID；强烈建议用于隔离受保护工作区'),
+      symbol: z.string().optional().describe('目标品种（如 ICMARKETS:XAUUSD）；传入且不同时自动切过去画并按品种隔离保存'),
       timeframe: z.string().optional().describe('目标周期（如 15 / 60 / D）；可选'),
-      replaceAll: z.boolean().optional().describe('是否先清空主图已有全部绘图再绘制（默认 false 追加）'),
+      replaceAll: z.boolean().optional().describe('是否先清空目标品种已有全部绘图再绘制（默认 false 追加）'),
       drawings: z.array(DrawingItemSchema).min(1).describe('待绘制的图形数组'),
     },
   },
@@ -237,11 +267,17 @@ server.registerTool(
 server.registerTool(
   'update_drawing',
   {
-    description: '修改主图上指定 ID 绘图的锚点坐标、居中文字标签或颜色线型样式',
+    description: '修改指定工作区主图上指定 ID 绘图的锚点坐标、居中文字标签、文字颜色或颜色线型样式',
     inputSchema: {
       id: z.string().describe('要修改的绘图 ID（可从 list_drawings 获取）'),
+      workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID'),
+      symbol: z.string().optional().describe('可选目标品种（默认先查当前品种，找不到时自动检索该工作区其他品种）'),
       anchors: z.array(AnchorSchema).optional().describe('新的锚点数组'),
       label: z.string().optional().describe('新的居中文字标签（传空字符串可清除标签）'),
+      textColor: z
+        .string()
+        .optional()
+        .describe('文字标签颜色（十六进制如 #000000；传 "" 或 "auto" 恢复随网页主题自动反色）'),
       lineColor: z.string().optional().describe('新的线条颜色'),
       fillColor: z.string().optional().describe('新的填充颜色'),
       lineWidth: z.number().min(1).max(8).optional().describe('新的线宽'),
@@ -261,15 +297,17 @@ server.registerTool(
 server.registerTool(
   'delete_drawings',
   {
-    description: '按 ID 列表删除当前活跃主图上的指定绘图，并立即推屏刷新',
+    description: '按 ID 列表删除目标工作区指定品种上的绘图，并立即推屏刷新',
     inputSchema: {
       ids: z.array(z.string()).min(1).describe('要删除的绘图 ID 列表'),
+      workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID'),
+      symbol: z.string().optional().describe('可选目标品种'),
     },
   },
-  wrap(async ({ ids }) =>
+  wrap(async ({ ids, workspace, symbol }) =>
     apiFetch('/api/agent/drawings', {
       method: 'DELETE',
-      body: { ids },
+      body: { ids, ...(workspace ? { workspace } : {}), ...(symbol ? { symbol } : {}) },
     })
   )
 );
@@ -277,12 +315,16 @@ server.registerTool(
 server.registerTool(
   'clear_drawings',
   {
-    description: '清空当前活跃主图上的全部绘图（含手动绘图）并立即推屏刷新',
+    description: '清空目标工作区指定品种上的全部绘图（含手动绘图）并立即推屏刷新',
+    inputSchema: {
+      workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID'),
+      symbol: z.string().optional().describe('可选目标品种（默认清空当前主图品种的绘图）'),
+    },
   },
-  wrap(async () =>
+  wrap(async ({ workspace, symbol } = {}) =>
     apiFetch('/api/agent/drawings', {
       method: 'DELETE',
-      body: { all: true },
+      body: { all: true, ...(workspace ? { workspace } : {}), ...(symbol ? { symbol } : {}) },
     })
   )
 );

@@ -32,6 +32,8 @@ const TOOL_TYPE_ALIASES = {
   text: 'text',
   pricelabel: 'pricelabel',
   price_label: 'pricelabel',
+  polyline: 'polyline',
+  path: 'polyline',
   position_long: 'position_long',
   long_position: 'position_long',
   position_short: 'position_short',
@@ -50,6 +52,7 @@ const REQUIRED_ANCHORS = {
   fibretracement: 2,
   text: 1,
   pricelabel: 1,
+  polyline: 2,
   position: 3,
 };
 
@@ -100,7 +103,25 @@ function parseJsonSafe(raw, fallback) {
   }
 }
 
-function getWorkspaceContext(state) {
+function wrapDrawingsDoc(drawings, groups) {
+  return groups && groups.length > 0
+    ? { version: 1, drawings: [...drawings], groups: [...groups] }
+    : { version: 1, drawings: [...drawings] };
+}
+
+function resolveExplicitTextColor(rawTextColor, nestedTextColor) {
+  const raw =
+    typeof rawTextColor === 'string'
+      ? rawTextColor
+      : typeof nestedTextColor === 'string'
+        ? nestedTextColor
+        : '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return undefined;
+  return trimmed;
+}
+
+function getWorkspaceContext(state, workspaceSelector) {
   const storage = state.storage && typeof state.storage === 'object' ? state.storage : (state.storage = {});
   const tabsFromStorage = parseJsonSafe(storage['gzchart-workspace-tabs-v1'], null);
   const tabs = Array.isArray(state.tabs) && state.tabs.length > 0
@@ -117,9 +138,36 @@ function getWorkspaceContext(state) {
         ? tabsFromStorage.activeTabId
         : tabs[0].id);
 
-  const activeTabIdx = Math.max(0, tabs.findIndex((t) => t.id === activeTabId));
-  const activeTab = tabs[activeTabIdx];
-  const wsKey = `gzchart-mkt-${activeTabId}`;
+  let targetTabIdx = Math.max(0, tabs.findIndex((t) => t.id === activeTabId));
+  const selector = typeof workspaceSelector === 'string' ? workspaceSelector.trim() : '';
+  if (selector) {
+    let foundIdx = tabs.findIndex((t) => t.id === selector);
+    if (foundIdx < 0) foundIdx = tabs.findIndex((t) => String(t.name || '').trim() === selector);
+    if (foundIdx < 0) {
+      const lower = selector.toLowerCase();
+      foundIdx = tabs.findIndex((t) => String(t.name || '').trim().toLowerCase() === lower);
+    }
+    if (foundIdx < 0) {
+      return {
+        error: `未找到名为 "${selector}" 的工作区，请先调用 get_chart_state 查看可用工作区 tabs`,
+        availableTabs: tabs.map((t) => ({
+          id: t.id,
+          name: t.name,
+          symbol: t.symbol,
+          timeframe: t.timeframe,
+          isActive: t.id === activeTabId,
+        })),
+      };
+    }
+    targetTabIdx = foundIdx;
+  }
+
+  const targetTab = tabs[targetTabIdx];
+  const targetTabId = targetTab.id;
+  const isTargetingActiveTab = targetTabId === activeTabId;
+  const wsKey = `gzchart-mkt-${targetTabId}`;
+  const symVaultKey = `gzchart-sym-drawings-${targetTabId}`;
+
   let wsDoc = parseJsonSafe(storage[wsKey], null);
   if (!wsDoc || typeof wsDoc !== 'object' || !Array.isArray(wsDoc.charts) || wsDoc.charts.length === 0) {
     wsDoc = {
@@ -129,8 +177,8 @@ function getWorkspaceContext(state) {
       charts: [
         {
           id: 'cell-0',
-          symbol: activeTab.symbol || 'BINANCE:BTCUSDT.P',
-          timeframe: activeTab.timeframe || '5',
+          symbol: targetTab.symbol || 'BINANCE:BTCUSDT.P',
+          timeframe: targetTab.timeframe || '5',
           drawings: { version: 1, drawings: [] },
         },
       ],
@@ -147,16 +195,37 @@ function getWorkspaceContext(state) {
 
   const chart = wsDoc.charts[activeChartIdx] || wsDoc.charts[0];
   const extracted = extractChartDrawings(chart);
-  if (!chart.symbol) chart.symbol = activeTab.symbol || 'BINANCE:BTCUSDT.P';
-  if (!chart.timeframe) chart.timeframe = activeTab.timeframe || '5';
+  if (!chart.symbol) chart.symbol = targetTab.symbol || 'BINANCE:BTCUSDT.P';
+  if (!chart.timeframe) chart.timeframe = targetTab.timeframe || '5';
+
+  const rawVault = parseJsonSafe(storage[symVaultKey], null);
+  const bySymbol = {};
+  if (rawVault && typeof rawVault === 'object' && rawVault.bySymbol && typeof rawVault.bySymbol === 'object') {
+    for (const [rawSym, rawDoc] of Object.entries(rawVault.bySymbol)) {
+      const normSym = normalizeSymbol(rawSym);
+      if (!normSym || !rawDoc || typeof rawDoc !== 'object') continue;
+      const list = Array.isArray(rawDoc.drawings) ? [...rawDoc.drawings] : [];
+      const groups = Array.isArray(rawDoc.groups) ? [...rawDoc.groups] : null;
+      bySymbol[normSym] = wrapDrawingsDoc(list, groups);
+    }
+  }
+  const symVault = { version: 1, bySymbol };
+  const currentChartSym = normalizeSymbol(chart.symbol);
+  if (currentChartSym) {
+    symVault.bySymbol[currentChartSym] = wrapDrawingsDoc(extracted.drawings, extracted.groups);
+  }
 
   return {
     storage,
     tabs,
     activeTabId,
-    activeTabIdx,
-    activeTab,
+    targetTabId,
+    targetTabIdx,
+    targetTab,
+    isTargetingActiveTab,
     wsKey,
+    symVaultKey,
+    symVault,
     wsDoc,
     activeChartIdx,
     chart,
@@ -180,13 +249,15 @@ function extractChartDrawings(chart) {
 }
 
 function saveWorkspaceContext(state, ctx) {
-  ctx.chart.drawings =
-    ctx.drawingsGroups && ctx.drawingsGroups.length > 0
-      ? { version: 1, drawings: ctx.drawings, groups: ctx.drawingsGroups }
-      : { version: 1, drawings: ctx.drawings };
+  const doc = wrapDrawingsDoc(ctx.drawings, ctx.drawingsGroups);
+  ctx.chart.drawings = doc;
+  const chartSym = normalizeSymbol(ctx.chart.symbol);
+  if (chartSym) {
+    ctx.symVault.bySymbol[chartSym] = doc;
+  }
   ctx.wsDoc.charts[ctx.activeChartIdx] = ctx.chart;
-  ctx.tabs[ctx.activeTabIdx] = {
-    ...ctx.tabs[ctx.activeTabIdx],
+  ctx.tabs[ctx.targetTabIdx] = {
+    ...ctx.tabs[ctx.targetTabIdx],
     symbol: ctx.chart.symbol,
     timeframe: ctx.chart.timeframe,
   };
@@ -197,6 +268,7 @@ function saveWorkspaceContext(state, ctx) {
     activeTabId: ctx.activeTabId,
   });
   ctx.storage[ctx.wsKey] = JSON.stringify(ctx.wsDoc);
+  ctx.storage[ctx.symVaultKey] = JSON.stringify(ctx.symVault);
 }
 
 function normalizeAnchors(rawInput) {
@@ -323,28 +395,19 @@ function normalizeDrawingInput(rawInput) {
         : typeof rawInput.text?.value === 'string'
           ? rawInput.text.value
           : '';
+  const explicitTextColor = resolveExplicitTextColor(rawInput.textColor, rawInput.text?.color);
 
   if (canonicalType === 'text') {
     doc.text = {
       value: labelStr || 'Note',
-      color:
-        typeof rawInput.textColor === 'string'
-          ? rawInput.textColor
-          : typeof rawInput.text?.color === 'string'
-            ? rawInput.text.color
-            : lineColor,
+      ...(explicitTextColor ? { color: explicitTextColor } : {}),
       size: typeof rawInput.text?.size === 'string' ? rawInput.text.size : 'md',
       bold: Boolean(rawInput.text?.bold),
     };
   } else if (labelStr) {
     doc.text = {
       value: labelStr,
-      color:
-        typeof rawInput.textColor === 'string'
-          ? rawInput.textColor
-          : typeof rawInput.text?.color === 'string'
-            ? rawInput.text.color
-            : lineColor,
+      ...(explicitTextColor ? { color: explicitTextColor } : {}),
       size: typeof rawInput.text?.size === 'string' ? rawInput.text.size : 'md',
       place: typeof rawInput.text?.place === 'string' ? rawInput.text.place : 'middle',
       side: typeof rawInput.text?.side === 'string' ? rawInput.text.side : 'middle',
@@ -467,7 +530,12 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
   // 1. GET /api/agent/state
   if (pathname === '/api/agent/state' && req.method === 'GET') {
     const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
+    const workspaceParam = parsedUrl.searchParams.get('workspace') || '';
+    const wsCtx = getWorkspaceContext(syncRec.state, workspaceParam);
+    if (wsCtx.error) {
+      sendAgentJson(res, 404, { error: wsCtx.error, tabs: wsCtx.availableTabs });
+      return true;
+    }
     const alertsState = parseJsonSafe(wsCtx.storage['gzchart-alerts-v1'], { alerts: [] });
     const paperSnap = loadPaperState(wsCtx.storage);
     const paperMetrics = computePaperMetrics(paperSnap);
@@ -477,6 +545,15 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
       user: { id: user.id, username: user.username },
       revision: syncRec.revision,
       activeTabId: wsCtx.activeTabId,
+      workspaceId: wsCtx.targetTabId,
+      workspaceName: wsCtx.targetTab.name,
+      tabs: wsCtx.tabs.map((t) => ({
+        id: t.id,
+        name: t.name,
+        symbol: t.symbol,
+        timeframe: t.timeframe,
+        isActive: t.id === wsCtx.activeTabId,
+      })),
       symbol: wsCtx.chart.symbol,
       timeframe: wsCtx.chart.timeframe,
       layout: wsCtx.wsDoc.layout || '1',
@@ -497,14 +574,30 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
   // 2. GET /api/agent/drawings
   if (pathname === '/api/agent/drawings' && req.method === 'GET') {
     const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
+    const workspaceParam = parsedUrl.searchParams.get('workspace') || '';
+    const wsCtx = getWorkspaceContext(syncRec.state, workspaceParam);
+    if (wsCtx.error) {
+      sendAgentJson(res, 404, { error: wsCtx.error, tabs: wsCtx.availableTabs });
+      return true;
+    }
+
+    const reqSymbol = normalizeSymbol(parsedUrl.searchParams.get('symbol') || '');
+    const activeSym = normalizeSymbol(wsCtx.chart.symbol);
+    const targetSym = reqSymbol || activeSym;
+    const targetDrawings =
+      targetSym === activeSym
+        ? wsCtx.drawings
+        : [...(wsCtx.symVault.bySymbol[targetSym]?.drawings || [])];
+
     sendAgentJson(res, 200, {
       ok: true,
       revision: syncRec.revision,
-      symbol: wsCtx.chart.symbol,
+      workspaceId: wsCtx.targetTabId,
+      workspaceName: wsCtx.targetTab.name,
+      symbol: targetSym,
       timeframe: wsCtx.chart.timeframe,
-      count: wsCtx.drawings.length,
-      drawings: wsCtx.drawings,
+      count: targetDrawings.length,
+      drawings: targetDrawings,
     });
     return true;
   }
@@ -519,12 +612,25 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     }
 
     const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
+    const wsCtx = getWorkspaceContext(syncRec.state, body?.workspace);
+    if (wsCtx.error) {
+      sendAgentJson(res, 404, { error: wsCtx.error, tabs: wsCtx.availableTabs });
+      return true;
+    }
 
-    // Decision 3: Always target active chart; auto-switch if symbol or timeframe differs
-    if (typeof body?.symbol === 'string' && body.symbol.trim()) {
-      wsCtx.chart.symbol = normalizeSymbol(body.symbol);
+    const prevSymbol = normalizeSymbol(wsCtx.chart.symbol);
+    const reqSymbol = typeof body?.symbol === 'string' && body.symbol.trim() ? normalizeSymbol(body.symbol) : '';
+    const nextSymbol = reqSymbol || prevSymbol;
+
+    if (prevSymbol) {
+      wsCtx.symVault.bySymbol[prevSymbol] = wrapDrawingsDoc(wsCtx.drawings, wsCtx.drawingsGroups);
+    }
+    if (nextSymbol && nextSymbol !== prevSymbol) {
+      wsCtx.chart.symbol = nextSymbol;
       delete wsCtx.chart.provider;
+      const existingBucket = wsCtx.symVault.bySymbol[nextSymbol];
+      wsCtx.drawings = existingBucket ? [...existingBucket.drawings] : [];
+      wsCtx.drawingsGroups = existingBucket?.groups ? [...existingBucket.groups] : null;
     }
     if (typeof body?.timeframe === 'string' && body.timeframe.trim()) {
       wsCtx.chart.timeframe = body.timeframe.trim();
@@ -555,10 +661,13 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     }
 
     saveWorkspaceContext(syncRec.state, wsCtx);
-    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    const deviceId = wsCtx.isTargetingActiveTab ? 'agent-mcp' : 'agent-mcp-bg';
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId });
     sendAgentJson(res, 200, {
       ok: true,
       revision: committed.revision,
+      workspaceId: wsCtx.targetTabId,
+      workspaceName: wsCtx.targetTab.name,
       symbol: wsCtx.chart.symbol,
       timeframe: wsCtx.chart.timeframe,
       addedCount: normalized.length,
@@ -577,14 +686,39 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     }
     const body = await readJsonBody(req, 512 * 1024);
     const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
-    const idx = wsCtx.drawings.findIndex((d) => d?.id === drawingId);
+    const wsCtx = getWorkspaceContext(syncRec.state, body?.workspace || parsedUrl.searchParams.get('workspace'));
+    if (wsCtx.error) {
+      sendAgentJson(res, 404, { error: wsCtx.error, tabs: wsCtx.availableTabs });
+      return true;
+    }
+
+    const activeSym = normalizeSymbol(wsCtx.chart.symbol);
+    const reqSym = normalizeSymbol(body?.symbol || parsedUrl.searchParams.get('symbol') || '');
+    let targetSym = reqSym || activeSym;
+    let bucketList =
+      targetSym === activeSym
+        ? wsCtx.drawings
+        : [...(wsCtx.symVault.bySymbol[targetSym]?.drawings || [])];
+    let idx = bucketList.findIndex((d) => d?.id === drawingId);
+
+    if (idx < 0 && !reqSym) {
+      for (const [symKey, doc] of Object.entries(wsCtx.symVault.bySymbol)) {
+        const hit = (doc?.drawings || []).findIndex((d) => d?.id === drawingId);
+        if (hit >= 0) {
+          targetSym = symKey;
+          bucketList = [...doc.drawings];
+          idx = hit;
+          break;
+        }
+      }
+    }
+
     if (idx < 0) {
       sendAgentJson(res, 404, { error: `未找到绘图 ${drawingId}` });
       return true;
     }
 
-    const cur = { ...wsCtx.drawings[idx] };
+    const cur = { ...bucketList[idx] };
     if (Array.isArray(body?.anchors) && body.anchors.length > 0) {
       const nextAnchors = normalizeAnchors({ anchors: body.anchors });
       if (nextAnchors.length === 0) {
@@ -608,28 +742,65 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     }
     cur.style = nextStyle;
 
+    const hasTextColorInput =
+      body?.textColor !== undefined ||
+      (body?.text && typeof body.text === 'object' && body.text.color !== undefined);
+    const rawTextColorVal =
+      body?.textColor !== undefined
+        ? body.textColor
+        : body?.text && typeof body.text === 'object'
+          ? body.text.color
+          : undefined;
+
     if (typeof body?.label === 'string' || typeof body?.text === 'string') {
       const textVal = typeof body?.label === 'string' ? body.label : body.text;
       if (textVal === '') {
         delete cur.text;
       } else {
-        cur.text = {
+        const nextText = {
           ...(cur.text || {}),
           value: textVal,
-          color: cur.text?.color || nextStyle.lineColor || TV_PRIMARY_BLUE,
           size: cur.text?.size || 'md',
           place: cur.text?.place || 'middle',
           side: cur.text?.side || 'middle',
         };
+        if (hasTextColorInput) {
+          const resolved = resolveExplicitTextColor(
+            rawTextColorVal === null ? '' : String(rawTextColorVal),
+            undefined
+          );
+          if (resolved) nextText.color = resolved;
+          else delete nextText.color;
+        }
+        cur.text = nextText;
       }
+    } else if (hasTextColorInput && cur.text) {
+      const nextText = { ...cur.text };
+      const resolved = resolveExplicitTextColor(
+        rawTextColorVal === null ? '' : String(rawTextColorVal),
+        undefined
+      );
+      if (resolved) nextText.color = resolved;
+      else delete nextText.color;
+      cur.text = nextText;
     }
 
-    wsCtx.drawings[idx] = cur;
+    bucketList[idx] = cur;
+    if (targetSym === activeSym) {
+      wsCtx.drawings = bucketList;
+    } else {
+      const prevGroups = wsCtx.symVault.bySymbol[targetSym]?.groups || null;
+      wsCtx.symVault.bySymbol[targetSym] = wrapDrawingsDoc(bucketList, prevGroups);
+    }
+
     saveWorkspaceContext(syncRec.state, wsCtx);
-    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    const deviceId = wsCtx.isTargetingActiveTab ? 'agent-mcp' : 'agent-mcp-bg';
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId });
     sendAgentJson(res, 200, {
       ok: true,
       revision: committed.revision,
+      workspaceId: wsCtx.targetTabId,
+      symbol: targetSym,
       drawing: cur,
     });
     return true;
@@ -664,20 +835,69 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     }
 
     const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
-    const before = wsCtx.drawings.length;
-    wsCtx.drawings = clearAll
-      ? []
-      : wsCtx.drawings.filter((d) => !ids.has(d?.id));
-    const removedCount = before - wsCtx.drawings.length;
+    const wsCtx = getWorkspaceContext(syncRec.state, body?.workspace || parsedUrl.searchParams.get('workspace'));
+    if (wsCtx.error) {
+      sendAgentJson(res, 404, { error: wsCtx.error, tabs: wsCtx.availableTabs });
+      return true;
+    }
+
+    const activeSym = normalizeSymbol(wsCtx.chart.symbol);
+    const reqSym = normalizeSymbol(body?.symbol || parsedUrl.searchParams.get('symbol') || '');
+    const targetSym = reqSym || activeSym;
+    let removedCount = 0;
+    let remainingDrawings = 0;
+
+    if (clearAll) {
+      if (targetSym === activeSym) {
+        removedCount = wsCtx.drawings.length;
+        wsCtx.drawings = [];
+        wsCtx.drawingsGroups = null;
+        remainingDrawings = 0;
+      } else {
+        const curDoc = wsCtx.symVault.bySymbol[targetSym];
+        removedCount = curDoc?.drawings?.length || 0;
+        wsCtx.symVault.bySymbol[targetSym] = wrapDrawingsDoc([], null);
+        remainingDrawings = 0;
+      }
+    } else if (reqSym) {
+      if (targetSym === activeSym) {
+        const before = wsCtx.drawings.length;
+        wsCtx.drawings = wsCtx.drawings.filter((d) => !ids.has(d?.id));
+        removedCount = before - wsCtx.drawings.length;
+        remainingDrawings = wsCtx.drawings.length;
+      } else {
+        const curDoc = wsCtx.symVault.bySymbol[targetSym];
+        const prevList = curDoc?.drawings || [];
+        const nextList = prevList.filter((d) => !ids.has(d?.id));
+        removedCount = prevList.length - nextList.length;
+        wsCtx.symVault.bySymbol[targetSym] = wrapDrawingsDoc(nextList, curDoc?.groups || null);
+        remainingDrawings = nextList.length;
+      }
+    } else {
+      const before = wsCtx.drawings.length;
+      wsCtx.drawings = wsCtx.drawings.filter((d) => !ids.has(d?.id));
+      removedCount += before - wsCtx.drawings.length;
+      for (const [symKey, curDoc] of Object.entries(wsCtx.symVault.bySymbol)) {
+        if (symKey === activeSym || !curDoc?.drawings?.length) continue;
+        const nextList = curDoc.drawings.filter((d) => !ids.has(d?.id));
+        if (nextList.length !== curDoc.drawings.length) {
+          removedCount += curDoc.drawings.length - nextList.length;
+          wsCtx.symVault.bySymbol[symKey] = wrapDrawingsDoc(nextList, curDoc.groups || null);
+        }
+      }
+      remainingDrawings = wsCtx.drawings.length;
+    }
 
     saveWorkspaceContext(syncRec.state, wsCtx);
-    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    const deviceId = wsCtx.isTargetingActiveTab ? 'agent-mcp' : 'agent-mcp-bg';
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId });
     sendAgentJson(res, 200, {
       ok: true,
       revision: committed.revision,
+      workspaceId: wsCtx.targetTabId,
+      symbol: targetSym,
       removedCount,
-      remainingDrawings: wsCtx.drawings.length,
+      remainingDrawings,
     });
     return true;
   }

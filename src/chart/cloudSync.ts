@@ -71,7 +71,7 @@ const EXACT_SYNC_KEYS = new Set([
   'gzchart-dpop-pos-v1',
 ]);
 
-const PREFIX_SYNC_KEYS = ['gzchart-mkt-', 'gzchart-vp-sync-init:'];
+const PREFIX_SYNC_KEYS = ['gzchart-mkt-', 'gzchart-sym-drawings-', 'gzchart-vp-sync-init:'];
 
 const EXCLUDED_SYNC_KEYS = new Set([
   'gzchart-drawing-clipboard-v1',
