@@ -10,6 +10,7 @@ const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_ATTEMPTS = 15;
 const USERNAME_RE = /^[\p{L}\p{N}_-]{2,24}$/u;
+const BEARER_TOKEN_RE = /^Bearer\s+(gzpat_([a-f0-9]{8})_([a-f0-9]{64}))$/i;
 
 const AVATAR_PALETTE = [
   '#2962ff',
@@ -185,14 +186,71 @@ export function parseCookies(req) {
   return out;
 }
 
-export function getSessionUser(req) {
+function hashApiToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
+
+export function getBearerToken(req) {
+  const authHeader = req?.headers?.authorization;
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  const m = BEARER_TOKEN_RE.exec(authHeader.trim());
+  if (!m) return null;
+  return {
+    token: m[1],
+    uidPrefix: m[2].toLowerCase(),
+  };
+}
+
+function getCookieSessionUser(req) {
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE_NAME] || cookies[LEGACY_SESSION_COOKIE_NAME];
   const user = verifySessionToken(token);
   if (!user) return null;
   const userFile = path.join(getUsersDir(), `${user.id}.json`);
   if (!fs.existsSync(userFile)) return null;
-  return user;
+  return { ...user, authMethod: 'cookie' };
+}
+
+function getBearerSessionUser(req) {
+  const parsed = getBearerToken(req);
+  if (!parsed) return null;
+  const usersDir = getUsersDir();
+  let files;
+  try {
+    files = fs.readdirSync(usersDir);
+  } catch {
+    return null;
+  }
+  const actualHashHex = hashApiToken(parsed.token);
+  const actualBuf = Buffer.from(actualHashHex, 'hex');
+
+  for (const file of files) {
+    if (!file.startsWith(parsed.uidPrefix) || !file.endsWith('.json')) continue;
+    try {
+      const record = JSON.parse(fs.readFileSync(path.join(usersDir, file), 'utf8'));
+      if (!record || typeof record.apiTokenHash !== 'string' || !record.apiTokenHash) continue;
+      const expectedBuf = Buffer.from(record.apiTokenHash, 'hex');
+      if (expectedBuf.length !== actualBuf.length) continue;
+      if (!crypto.timingSafeEqual(expectedBuf, actualBuf)) continue;
+      return {
+        id: record.id,
+        username: record.username,
+        avatarColor: record.avatarColor || pickAvatarColor(record.id),
+        authMethod: 'bearer',
+      };
+    } catch {
+      // ignore corrupted user record
+    }
+  }
+  return null;
+}
+
+export function getSessionUser(req) {
+  return getCookieSessionUser(req) ?? getBearerSessionUser(req);
+}
+
+export function isBearerAuth(req) {
+  return Boolean(getBearerSessionUser(req));
 }
 
 export function hasCsrfHeader(req) {
@@ -266,8 +324,66 @@ function issueUserCookie(req, record) {
 export async function handleAuthRoute(req, res, pathname, readJsonBody) {
   if (pathname === '/api/auth/me' && req.method === 'GET') {
     const user = getSessionUser(req);
-    sendAuthJson(res, 200, { user });
+    sendAuthJson(res, 200, {
+      user: user ? { id: user.id, username: user.username, avatarColor: user.avatarColor } : null,
+    });
     return true;
+  }
+
+  if (pathname === '/api/auth/api-token') {
+    const cookieUser = getCookieSessionUser(req);
+    if (!cookieUser) {
+      sendAuthJson(res, 401, { error: '请先在网页登录账号后再管理 Agent API Token' });
+      return true;
+    }
+    const userFile = path.join(getUsersDir(), `${cookieUser.id}.json`);
+    let record;
+    try {
+      record = JSON.parse(fs.readFileSync(userFile, 'utf8'));
+    } catch {
+      sendAuthJson(res, 404, { error: '用户数据不存在' });
+      return true;
+    }
+
+    if (req.method === 'GET') {
+      sendAuthJson(res, 200, {
+        configured: Boolean(record.apiTokenHash),
+        prefix: record.apiTokenPrefix || null,
+        createdAt: Number(record.apiTokenCreatedAt || 0) || null,
+      });
+      return true;
+    }
+
+    if (!hasCsrfHeader(req)) {
+      sendAuthJson(res, 403, { error: 'Forbidden' });
+      return true;
+    }
+
+    if (req.method === 'POST') {
+      const rawToken = `gzpat_${cookieUser.id.slice(0, 8)}_${crypto.randomBytes(32).toString('hex')}`;
+      const createdAt = Date.now();
+      const prefix = `${rawToken.slice(0, 19)}...`;
+      record.apiTokenHash = hashApiToken(rawToken);
+      record.apiTokenPrefix = prefix;
+      record.apiTokenCreatedAt = createdAt;
+      writeJsonAtomic(userFile, record);
+      sendAuthJson(res, 200, {
+        ok: true,
+        token: rawToken,
+        prefix,
+        createdAt,
+      });
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      delete record.apiTokenHash;
+      delete record.apiTokenPrefix;
+      delete record.apiTokenCreatedAt;
+      writeJsonAtomic(userFile, record);
+      sendAuthJson(res, 200, { ok: true, configured: false });
+      return true;
+    }
   }
 
   if (pathname === '/api/auth/logout' && req.method === 'POST') {

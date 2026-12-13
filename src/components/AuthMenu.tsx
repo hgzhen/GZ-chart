@@ -4,6 +4,7 @@ import {
   Cloud,
   CloudDownload,
   CloudUpload,
+  KeyRound,
   LogIn,
   LogOut,
   RefreshCw,
@@ -21,6 +22,7 @@ export interface AuthMenuProps {
   deferredSyncPending?: boolean;
   onToggleAutoSync: (enabled: boolean) => void;
   onOpenAuthModal: () => void;
+  onOpenAgentToken?: () => void;
   onSyncPushNow: () => void;
   onSyncPullNow: () => void;
   onLogout: () => void;
@@ -65,6 +67,7 @@ export function AuthMenu({
   deferredSyncPending,
   onToggleAutoSync,
   onOpenAuthModal,
+  onOpenAgentToken,
   onSyncPushNow,
   onSyncPullNow,
   onLogout,
@@ -219,6 +222,21 @@ export function AuthMenu({
               <CloudDownload size={14} />
               <span>从云端拉取最新</span>
             </button>
+
+            {onOpenAgentToken && (
+              <button
+                type="button"
+                className="of-auth-dd-item"
+                data-testid="auth-agent-token-btn"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenAgentToken();
+                }}
+              >
+                <KeyRound size={14} />
+                <span>Agent API Token (MCP)</span>
+              </button>
+            )}
           </div>
 
           <div className="of-auth-dd-sep" />

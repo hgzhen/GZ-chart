@@ -73,6 +73,7 @@ import { ReplayPanel } from './components/ReplayPanel';
 import { PaperTradingPanel, type PaperQuickOrderDraft } from './components/PaperTradingPanel';
 import { AuthMenu } from './components/AuthMenu';
 import { AuthModal } from './components/AuthModal';
+import { AgentTokenModal } from './components/AgentTokenModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
 import type { MarketCategoryFilter, MarketSourceFilter } from './chart/watchlistStore';
 
@@ -247,6 +248,7 @@ export function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [agentTokenOpen, setAgentTokenOpen] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -626,7 +628,7 @@ export function App() {
     if (!syncToast || syncToastHover) return;
     const timer = window.setTimeout(() => {
       setSyncToast((cur) => (cur?.id === syncToast.id ? null : cur));
-    }, 6000);
+    }, 10_000);
     return () => window.clearTimeout(timer);
   }, [syncToast, syncToastHover]);
 
@@ -639,12 +641,13 @@ export function App() {
       cloudHash: string | null,
       opts?: {
         mode?: 'initial' | 'live' | 'manual' | 'undo';
+        fromAgent?: boolean;
         showToast?: boolean;
         toastMessage?: string;
       }
     ) => {
       const mode = opts?.mode ?? 'manual';
-      const preserveViewport = mode === 'live';
+      const preserveViewport = mode === 'live' && !opts?.fromAgent;
       const saveBackup = mode !== 'undo';
 
       syncApplyingRef.current = true;
@@ -719,14 +722,15 @@ export function App() {
         if (canApplyInPlace) {
           if (applied.activeWorkspaceChanged) {
             try {
+              suppressSyncedVelaStorageWrites(1500);
               ws!.applyState!(applied.activeWorkspaceDoc);
             } catch {
-              suppressSyncedVelaStorageWrites(1000);
+              suppressSyncedVelaStorageWrites(1500);
               setSyncHydrationSeq((s) => s + 1);
             }
           }
         } else if (applied.activeWorkspaceChanged || applied.activeTabChanged || !ws) {
-          suppressSyncedVelaStorageWrites(1000);
+          suppressSyncedVelaStorageWrites(1500);
           setSyncHydrationSeq((s) => s + 1);
         }
 
@@ -753,7 +757,7 @@ export function App() {
         syncApplyingTimerRef.current = window.setTimeout(() => {
           syncApplyingTimerRef.current = null;
           syncApplyingRef.current = false;
-        }, 700);
+        }, 1500);
       }
     },
     [showSyncToast]
@@ -1040,13 +1044,20 @@ export function App() {
           cloud.revision > meta.lastSyncedRevision ||
           meta.lastSyncedUid !== user.id
         ) {
+          const isFromAgent =
+            typeof cloud.deviceId === 'string' && cloud.deviceId.startsWith('agent-mcp');
           applyCloudSnapshot(
             user,
             cloud.state,
             cloud.revision,
             cloud.updatedAt,
             cloud.clientHash,
-            { mode: 'live', showToast: true }
+            {
+              mode: 'live',
+              fromAgent: isFromAgent,
+              showToast: true,
+              toastMessage: isFromAgent ? '已自动同步 Agent 最新绘图与交易操作' : undefined,
+            }
           );
         }
       } catch {
@@ -2269,6 +2280,7 @@ export function App() {
               deferredSyncPending={deferredSyncPending}
               onToggleAutoSync={handleToggleAutoSync}
               onOpenAuthModal={() => setAuthModalOpen(true)}
+              onOpenAgentToken={() => setAgentTokenOpen(true)}
               onSyncPushNow={() => {
                 void pushLocalToCloud({ force: true });
               }}
@@ -2546,6 +2558,10 @@ export function App() {
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
+      />
+      <AgentTokenModal
+        open={agentTokenOpen}
+        onClose={() => setAgentTokenOpen(false)}
       />
       <SyncConflictModal
         open={Boolean(syncConflict)}

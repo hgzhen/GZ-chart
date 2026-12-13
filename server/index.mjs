@@ -32,6 +32,7 @@ import {
 } from './ctrader.mjs';
 import { getSessionUser, handleAuthRoute, hasCsrfHeader } from './auth.mjs';
 import { handleSyncRoute } from './syncStore.mjs';
+import { handleAgentRoute } from './agentApi.mjs';
 import { fetchWechatFollowers } from './wechatNotify.mjs';
 import {
   getAlertEnginePublicHealth,
@@ -171,8 +172,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-GZ-Requested-With, X-DM-Requested-With',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-GZ-Requested-With, X-DM-Requested-With',
     });
     res.end();
     return;
@@ -186,6 +187,22 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/sync/')) {
       await handleSyncRoute(req, res, pathname, readJsonBody);
+      return;
+    }
+
+    if (pathname.startsWith('/api/agent/')) {
+      await handleAgentRoute(req, res, pathname, parsed, readJsonBody, {
+        fetchLatestPrice: async (sym) => {
+          const quoteMap = isBinanceSymbol(sym)
+            ? await getBinanceQuotes([sym])
+            : getCtraderStatus().configured
+              ? await getCtraderQuotes([sym])
+              : {};
+          const q = quoteMap[sym] || Object.values(quoteMap)[0];
+          const p = Number(q?.lastPrice ?? q?.price);
+          return Number.isFinite(p) && p > 0 ? p : undefined;
+        },
+      });
       return;
     }
 

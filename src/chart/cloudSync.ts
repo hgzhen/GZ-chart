@@ -363,6 +363,15 @@ export function computeStateHash(state: SyncedStatePayload): string {
   );
 }
 
+function readChartDrawingsList(chart: { drawings?: unknown } | null | undefined): unknown[] {
+  const raw = chart?.drawings;
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === 'object' && Array.isArray((raw as { drawings?: unknown[] }).drawings)) {
+    return (raw as { drawings: unknown[] }).drawings;
+  }
+  return [];
+}
+
 export function summarizeSyncState(state: SyncedStatePayload | null | undefined): SyncSummary {
   if (!state) {
     return {
@@ -414,10 +423,10 @@ export function summarizeSyncState(state: SyncedStatePayload | null | undefined)
   for (const [k, val] of Object.entries(storage)) {
     if (!k.startsWith('gzchart-mkt-') || !val) continue;
     try {
-      const ws = JSON.parse(val) as { charts?: Array<{ drawings?: unknown[] }> } | null;
+      const ws = JSON.parse(val) as { charts?: Array<{ drawings?: unknown }> } | null;
       if (Array.isArray(ws?.charts)) {
         for (const c of ws.charts) {
-          if (Array.isArray(c?.drawings)) drawingCount += c.drawings.length;
+          drawingCount += readChartDrawingsList(c).length;
         }
       }
     } catch {
@@ -477,7 +486,7 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
           symbol?: string;
           timeframe?: string;
           indicators?: unknown[];
-          drawings?: unknown[];
+          drawings?: unknown;
         }>;
       } | null;
       if (!ws) continue;
@@ -488,7 +497,7 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
         if (c0) {
           if (c0.symbol && c0.symbol !== 'BINANCE:BTCUSDT.P') return true;
           if (c0.timeframe && c0.timeframe !== '5') return true;
-          if (Array.isArray(c0.drawings) && c0.drawings.length > 0) return true;
+          if (readChartDrawingsList(c0).length > 0) return true;
           if (Array.isArray(c0.indicators) && c0.indicators.length > 1) return true;
         }
       }

@@ -310,6 +310,99 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
   return true;
 }
 
+export function createDefaultSyncState() {
+  return {
+    version: 1,
+    theme: 'dark',
+    tabs: [
+      {
+        id: 'main',
+        name: 'Main',
+        symbol: 'BINANCE:BTCUSDT.P',
+        timeframe: '5',
+      },
+    ],
+    activeTabId: 'main',
+    storage: {},
+  };
+}
+
+export function readUserSyncRecord(uid) {
+  const cleanUid = String(uid || '').trim();
+  const { current: currentPath } = getSyncPaths(cleanUid);
+  const current = readSyncFile(currentPath);
+  if (!current || !current.state || typeof current.state !== 'object') {
+    return {
+      exists: false,
+      revision: 0,
+      updatedAt: 0,
+      deviceId: null,
+      clientHash: null,
+      state: createDefaultSyncState(),
+    };
+  }
+  const cloned = JSON.parse(JSON.stringify(current.state));
+  if (!cloned.storage || typeof cloned.storage !== 'object') {
+    cloned.storage = {};
+  }
+  if (!Array.isArray(cloned.tabs) || cloned.tabs.length === 0) {
+    cloned.tabs = createDefaultSyncState().tabs;
+  }
+  if (!cloned.activeTabId || !cloned.tabs.some((t) => t.id === cloned.activeTabId)) {
+    cloned.activeTabId = cloned.tabs[0].id;
+  }
+  return {
+    exists: true,
+    revision: Number(current.revision || 0),
+    updatedAt: Number(current.updatedAt || 0),
+    deviceId: current.deviceId || null,
+    clientHash: current.clientHash || null,
+    state: cloned,
+  };
+}
+
+export function commitUserSyncState(uid, nextState, opts = {}) {
+  const cleanUid = String(uid || '').trim();
+  const { current: currentPath } = getSyncPaths(cleanUid);
+  const current = readSyncFile(currentPath);
+  const currentRev = Number(current?.revision || 0);
+  const nextRevision = currentRev + 1;
+  const updatedAt = Date.now();
+  const deviceId = String(opts.deviceId || 'agent-mcp').slice(0, 80) || 'agent-mcp';
+  const clientHash =
+    typeof opts.clientHash === 'string' && opts.clientHash ? opts.clientHash.slice(0, 80) : null;
+
+  const nextRecord = {
+    uid: cleanUid,
+    revision: nextRevision,
+    updatedAt,
+    deviceId,
+    clientHash,
+    state: nextState,
+  };
+
+  writeSyncAtomic(cleanUid, nextRecord);
+  broadcastSyncUpdate(cleanUid, {
+    revision: nextRevision,
+    updatedAt,
+    deviceId,
+    clientHash,
+  });
+  for (const listener of syncUpdateListeners) {
+    try {
+      listener(cleanUid, nextRecord.state);
+    } catch {
+      // ignore listener errors
+    }
+  }
+
+  return {
+    revision: nextRevision,
+    updatedAt,
+    deviceId,
+  };
+}
+
 export function listSyncedUserIds() {
   const dir = getSyncDir();
   try {

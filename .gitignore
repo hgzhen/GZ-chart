@@ -9,5 +9,6 @@ server/.data/
 desktop-client/src-tauri/target/
 desktop-client/src-tauri/gen/schemas/
 desktop-client/node_modules/
+mcp-server/node_modules/
 PROJECT_HANDOFF.md
 How to use GZ chart.md

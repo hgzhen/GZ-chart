@@ -1,0 +1,1111 @@
+import crypto from 'node:crypto';
+import { getSessionUser, hasCsrfHeader } from './auth.mjs';
+import { commitUserSyncState, readUserSyncRecord } from './syncStore.mjs';
+
+const TV_PRIMARY_BLUE = '#2962FF';
+const TV_PRIMARY_FILL = 'rgba(41, 98, 255, 0.2)';
+
+const TOOL_TYPE_ALIASES = {
+  trendline: 'trendline',
+  trend_line: 'trendline',
+  ray: 'ray',
+  extendedline: 'extendedline',
+  extended_line: 'extendedline',
+  hline: 'hline',
+  horizontal: 'hline',
+  horizontal_line: 'hline',
+  hray: 'hray',
+  horizontal_ray: 'hray',
+  vline: 'vline',
+  vertical: 'vline',
+  vertical_line: 'vline',
+  box: 'box',
+  rectangle: 'box',
+  rect: 'box',
+  zone: 'box',
+  parallelchannel: 'parallelchannel',
+  parallel_channel: 'parallelchannel',
+  channel: 'parallelchannel',
+  fibretracement: 'fibretracement',
+  fib: 'fibretracement',
+  fibonacci: 'fibretracement',
+  text: 'text',
+  pricelabel: 'pricelabel',
+  price_label: 'pricelabel',
+  position_long: 'position_long',
+  long_position: 'position_long',
+  position_short: 'position_short',
+  short_position: 'position_short',
+};
+
+const REQUIRED_ANCHORS = {
+  trendline: 2,
+  ray: 2,
+  extendedline: 2,
+  hline: 1,
+  hray: 1,
+  vline: 1,
+  box: 2,
+  parallelchannel: 3,
+  fibretracement: 2,
+  text: 1,
+  pricelabel: 1,
+  position: 3,
+};
+
+function sendAgentJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function normalizeSymbol(sym) {
+  const s = String(sym || '').trim().toUpperCase();
+  if (!s) return '';
+  return s.startsWith('TV:') ? s.slice(3) : s;
+}
+
+function normalizeEpochMs(val, fallbackMs = Date.now()) {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    if (val > 0 && val < 1e11) return Math.round(val * 1000);
+    return Math.round(val);
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const asNum = Number(val.trim());
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e11 ? Math.round(asNum * 1000) : Math.round(asNum);
+    }
+    const parsed = Date.parse(val.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackMs;
+}
+
+function round4(n) {
+  return Math.round(n * 10000) / 10000;
+}
+
+function makeId(prefix) {
+  return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function parseJsonSafe(raw, fallback) {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function getWorkspaceContext(state) {
+  const storage = state.storage && typeof state.storage === 'object' ? state.storage : (state.storage = {});
+  const tabsFromStorage = parseJsonSafe(storage['gzchart-workspace-tabs-v1'], null);
+  const tabs = Array.isArray(state.tabs) && state.tabs.length > 0
+    ? state.tabs.map((t) => ({ ...t }))
+    : Array.isArray(tabsFromStorage?.tabs) && tabsFromStorage.tabs.length > 0
+      ? tabsFromStorage.tabs.map((t) => ({ ...t }))
+      : [{ id: 'main', name: 'Main', symbol: 'BINANCE:BTCUSDT.P', timeframe: '5' }];
+
+  const activeTabId =
+    (typeof state.activeTabId === 'string' && tabs.some((t) => t.id === state.activeTabId)
+      ? state.activeTabId
+      : typeof tabsFromStorage?.activeTabId === 'string' &&
+          tabs.some((t) => t.id === tabsFromStorage.activeTabId)
+        ? tabsFromStorage.activeTabId
+        : tabs[0].id);
+
+  const activeTabIdx = Math.max(0, tabs.findIndex((t) => t.id === activeTabId));
+  const activeTab = tabs[activeTabIdx];
+  const wsKey = `gzchart-mkt-${activeTabId}`;
+  let wsDoc = parseJsonSafe(storage[wsKey], null);
+  if (!wsDoc || typeof wsDoc !== 'object' || !Array.isArray(wsDoc.charts) || wsDoc.charts.length === 0) {
+    wsDoc = {
+      version: 1,
+      layout: '1',
+      activeIndex: 0,
+      charts: [
+        {
+          id: 'cell-0',
+          symbol: activeTab.symbol || 'BINANCE:BTCUSDT.P',
+          timeframe: activeTab.timeframe || '5',
+          drawings: { version: 1, drawings: [] },
+        },
+      ],
+    };
+  }
+
+  let activeChartIdx = 0;
+  if (typeof wsDoc.activeCellId === 'string') {
+    const found = wsDoc.charts.findIndex((c) => c?.id === wsDoc.activeCellId);
+    if (found >= 0) activeChartIdx = found;
+  } else if (typeof wsDoc.activeIndex === 'number' && wsDoc.charts[wsDoc.activeIndex]) {
+    activeChartIdx = wsDoc.activeIndex;
+  }
+
+  const chart = wsDoc.charts[activeChartIdx] || wsDoc.charts[0];
+  const extracted = extractChartDrawings(chart);
+  if (!chart.symbol) chart.symbol = activeTab.symbol || 'BINANCE:BTCUSDT.P';
+  if (!chart.timeframe) chart.timeframe = activeTab.timeframe || '5';
+
+  return {
+    storage,
+    tabs,
+    activeTabId,
+    activeTabIdx,
+    activeTab,
+    wsKey,
+    wsDoc,
+    activeChartIdx,
+    chart,
+    drawings: extracted.drawings,
+    drawingsGroups: extracted.groups,
+  };
+}
+
+function extractChartDrawings(chart) {
+  const raw = chart?.drawings;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.drawings)) {
+    return {
+      drawings: [...raw.drawings],
+      groups: Array.isArray(raw.groups) ? [...raw.groups] : null,
+    };
+  }
+  if (Array.isArray(raw)) {
+    return { drawings: [...raw], groups: null };
+  }
+  return { drawings: [], groups: null };
+}
+
+function saveWorkspaceContext(state, ctx) {
+  ctx.chart.drawings =
+    ctx.drawingsGroups && ctx.drawingsGroups.length > 0
+      ? { version: 1, drawings: ctx.drawings, groups: ctx.drawingsGroups }
+      : { version: 1, drawings: ctx.drawings };
+  ctx.wsDoc.charts[ctx.activeChartIdx] = ctx.chart;
+  ctx.tabs[ctx.activeTabIdx] = {
+    ...ctx.tabs[ctx.activeTabIdx],
+    symbol: ctx.chart.symbol,
+    timeframe: ctx.chart.timeframe,
+  };
+  state.tabs = ctx.tabs;
+  state.activeTabId = ctx.activeTabId;
+  ctx.storage['gzchart-workspace-tabs-v1'] = JSON.stringify({
+    tabs: ctx.tabs,
+    activeTabId: ctx.activeTabId,
+  });
+  ctx.storage[ctx.wsKey] = JSON.stringify(ctx.wsDoc);
+}
+
+function normalizeAnchors(rawInput) {
+  const now = Date.now();
+  if (Array.isArray(rawInput.anchors) && rawInput.anchors.length > 0) {
+    return rawInput.anchors
+      .map((a) => {
+        if (!a || typeof a !== 'object') return null;
+        const price = Number(a.price);
+        if (!Number.isFinite(price)) return null;
+        return {
+          time: normalizeEpochMs(a.time, now),
+          price,
+        };
+      })
+      .filter(Boolean);
+  }
+  if (typeof rawInput.price === 'number' && Number.isFinite(rawInput.price)) {
+    return [{ time: normalizeEpochMs(rawInput.time, now), price: rawInput.price }];
+  }
+  return [];
+}
+
+function normalizeDrawingInput(rawInput) {
+  if (!rawInput || typeof rawInput !== 'object') {
+    return { error: '绘图项必须是对象' };
+  }
+  const rawType = String(rawInput.type || '').trim().toLowerCase();
+  const mapped = TOOL_TYPE_ALIASES[rawType] || rawType;
+  if (!mapped) {
+    return { error: '缺少绘图类型 type' };
+  }
+
+  let anchors = normalizeAnchors(rawInput);
+  let positionDir = null;
+  let canonicalType = mapped;
+
+  if (mapped === 'position_long' || mapped === 'position_short') {
+    positionDir = mapped === 'position_long' ? 'long' : 'short';
+    canonicalType = 'position';
+    if (
+      anchors.length < 3 &&
+      typeof rawInput.entryPrice === 'number' &&
+      typeof rawInput.stopPrice === 'number' &&
+      typeof rawInput.targetPrice === 'number'
+    ) {
+      const entryTime = normalizeEpochMs(rawInput.entryTime ?? rawInput.time, Date.now());
+      const endTime = normalizeEpochMs(rawInput.endTime, entryTime + 24 * 5 * 60_000);
+      anchors = [
+        { time: entryTime, price: rawInput.entryPrice },
+        { time: endTime, price: rawInput.stopPrice },
+        { time: endTime, price: rawInput.targetPrice },
+      ];
+    }
+  } else if (mapped === 'vline' && anchors.length === 0 && rawInput.time != null) {
+    anchors = [{ time: normalizeEpochMs(rawInput.time), price: 0 }];
+  }
+
+  const reqCount = REQUIRED_ANCHORS[canonicalType];
+  if (reqCount && anchors.length < reqCount) {
+    return {
+      error: `绘图类型 ${rawType} 至少需要 ${reqCount} 个有效锚点（实际收到 ${anchors.length} 个）`,
+    };
+  }
+
+  const styleIn = rawInput.style && typeof rawInput.style === 'object' ? rawInput.style : {};
+  const lineColor =
+    typeof rawInput.lineColor === 'string' && rawInput.lineColor.trim()
+      ? rawInput.lineColor.trim()
+      : typeof styleIn.lineColor === 'string' && styleIn.lineColor.trim()
+        ? styleIn.lineColor.trim()
+        : TV_PRIMARY_BLUE;
+
+  const lineWidthRaw = rawInput.lineWidth ?? styleIn.lineWidth;
+  const lineWidth =
+    typeof lineWidthRaw === 'number' && Number.isFinite(lineWidthRaw)
+      ? Math.min(8, Math.max(1, lineWidthRaw))
+      : canonicalType === 'box'
+        ? 1
+        : 2;
+
+  const rawStyleStr = String(rawInput.lineStyle ?? styleIn.lineStyle ?? (canonicalType === 'hline' ? 'dashed' : 'solid')).toLowerCase();
+  const lineStyle = ['solid', 'dashed', 'dotted'].includes(rawStyleStr) ? rawStyleStr : 'solid';
+
+  const style = {
+    lineColor,
+    lineWidth,
+    lineStyle,
+  };
+
+  if (canonicalType === 'box' || canonicalType === 'parallelchannel') {
+    style.fillColor =
+      typeof rawInput.fillColor === 'string' && rawInput.fillColor.trim()
+        ? rawInput.fillColor.trim()
+        : typeof styleIn.fillColor === 'string' && styleIn.fillColor.trim()
+          ? styleIn.fillColor.trim()
+          : TV_PRIMARY_FILL;
+  }
+  if (canonicalType === 'parallelchannel') {
+    style.showMidline =
+      typeof rawInput.showMidline === 'boolean'
+        ? rawInput.showMidline
+        : typeof styleIn.showMidline === 'boolean'
+          ? styleIn.showMidline
+          : true;
+  }
+
+  const doc = {
+    id: typeof rawInput.id === 'string' && rawInput.id.trim() ? rawInput.id.trim() : makeId('drw'),
+    type: canonicalType,
+    paneId: typeof rawInput.paneId === 'string' && rawInput.paneId.trim() ? rawInput.paneId.trim() : 'price',
+    anchors,
+    visible: rawInput.visible !== false,
+    locked: Boolean(rawInput.locked),
+    createdAt: typeof rawInput.createdAt === 'number' ? rawInput.createdAt : Date.now(),
+    style,
+  };
+
+  const labelStr =
+    typeof rawInput.label === 'string'
+      ? rawInput.label
+      : typeof rawInput.text === 'string'
+        ? rawInput.text
+        : typeof rawInput.text?.value === 'string'
+          ? rawInput.text.value
+          : '';
+
+  if (canonicalType === 'text') {
+    doc.text = {
+      value: labelStr || 'Note',
+      color:
+        typeof rawInput.textColor === 'string'
+          ? rawInput.textColor
+          : typeof rawInput.text?.color === 'string'
+            ? rawInput.text.color
+            : lineColor,
+      size: typeof rawInput.text?.size === 'string' ? rawInput.text.size : 'md',
+      bold: Boolean(rawInput.text?.bold),
+    };
+  } else if (labelStr) {
+    doc.text = {
+      value: labelStr,
+      color:
+        typeof rawInput.textColor === 'string'
+          ? rawInput.textColor
+          : typeof rawInput.text?.color === 'string'
+            ? rawInput.text.color
+            : lineColor,
+      size: typeof rawInput.text?.size === 'string' ? rawInput.text.size : 'md',
+      place: typeof rawInput.text?.place === 'string' ? rawInput.text.place : 'middle',
+      side: typeof rawInput.text?.side === 'string' ? rawInput.text.side : 'middle',
+    };
+  }
+
+  if (canonicalType === 'position') {
+    doc.props = {
+      ...(rawInput.props && typeof rawInput.props === 'object' ? rawInput.props : {}),
+      direction: positionDir || rawInput.props?.direction || 'long',
+      showPrices: true,
+      showHeader: true,
+      showLossSize: true,
+      showTargetLabel: true,
+      showStopLabel: true,
+    };
+  }
+
+  return { doc };
+}
+
+function getDefaultPaperSnapshot() {
+  return {
+    config: {
+      initialBalance: 10000,
+      feeRatePct: 0.04,
+      sizingMode: 'qty',
+      defaultQty: 1,
+      defaultRiskPct: 1,
+      leverage: 100,
+      slippageBps: 0,
+    },
+    balance: 10000,
+    positions: [],
+    pendingOrders: [],
+    closedTrades: [],
+    lastMarkPriceBySymbol: {},
+    lastBarTimeBySymbol: {},
+  };
+}
+
+function loadPaperState(storage) {
+  const parsed = parseJsonSafe(storage['gzchart-paper-broker-v1'], null);
+  const def = getDefaultPaperSnapshot();
+  if (!parsed || typeof parsed !== 'object') return def;
+  const cfg = { ...def.config, ...(parsed.config && typeof parsed.config === 'object' ? parsed.config : {}) };
+  cfg.leverage = Math.min(1000, Math.max(1, Math.round(Number(cfg.leverage) || 100)));
+  cfg.slippageBps = Math.min(500, Math.max(0, Number(cfg.slippageBps) || 0));
+  cfg.feeRatePct = Math.max(0, Number(cfg.feeRatePct) || 0);
+  return {
+    config: cfg,
+    balance: typeof parsed.balance === 'number' && Number.isFinite(parsed.balance) ? parsed.balance : cfg.initialBalance,
+    positions: Array.isArray(parsed.positions) ? parsed.positions.map((p) => ({ ...p })) : [],
+    pendingOrders: Array.isArray(parsed.pendingOrders) ? parsed.pendingOrders.map((o) => ({ ...o })) : [],
+    closedTrades: Array.isArray(parsed.closedTrades) ? parsed.closedTrades.map((t) => ({ ...t })) : [],
+    lastMarkPriceBySymbol:
+      parsed.lastMarkPriceBySymbol && typeof parsed.lastMarkPriceBySymbol === 'object'
+        ? { ...parsed.lastMarkPriceBySymbol }
+        : {},
+    lastBarTimeBySymbol:
+      parsed.lastBarTimeBySymbol && typeof parsed.lastBarTimeBySymbol === 'object'
+        ? { ...parsed.lastBarTimeBySymbol }
+        : {},
+  };
+}
+
+function applyPaperSlippage(price, side, slippageBps) {
+  if (!Number.isFinite(price) || price <= 0 || slippageBps <= 0) return price;
+  const factor = Math.min(500, Math.max(0, slippageBps)) / 10000;
+  return side === 'buy' ? price * (1 + factor) : price * (1 - factor);
+}
+
+function computePaperMetrics(snap) {
+  const leverage = Math.max(1, Number(snap.config.leverage) || 100);
+  const feeRate = Number(snap.config.feeRatePct) || 0;
+  let unrealizedPnl = 0;
+  let usedMargin = 0;
+  for (const pos of snap.positions) {
+    const sym = normalizeSymbol(pos.symbol);
+    const mark = snap.lastMarkPriceBySymbol[sym] ?? pos.entryPrice;
+    const diff = pos.side === 'long' ? mark - pos.entryPrice : pos.entryPrice - mark;
+    unrealizedPnl += diff * pos.qty - pos.entryFee;
+    usedMargin += (pos.qty * mark) / leverage;
+  }
+  const equity = snap.balance + unrealizedPnl;
+  const freeMargin = equity - usedMargin;
+  const marginLevelPct = usedMargin > 1e-8 ? (equity / usedMargin) * 100 : null;
+  return { leverage, feeRate, unrealizedPnl, equity, usedMargin, freeMargin, marginLevelPct };
+}
+
+function validatePaperSlTp(side, refPrice, sl, tp) {
+  if (sl !== undefined && sl !== null) {
+    if (!Number.isFinite(sl) || sl <= 0) return '止损价格必须大于 0';
+    if (side === 'long' && sl >= refPrice) return '做多止损 (SL) 必须低于入场价';
+    if (side === 'short' && sl <= refPrice) return '做空止损 (SL) 必须高于入场价';
+  }
+  if (tp !== undefined && tp !== null) {
+    if (!Number.isFinite(tp) || tp <= 0) return '止盈价格必须大于 0';
+    if (side === 'long' && tp <= refPrice) return '做多止盈 (TP) 必须高于入场价';
+    if (side === 'short' && tp >= refPrice) return '做空止盈 (TP) 必须低于入场价';
+  }
+  return null;
+}
+
+export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBody, helpers = {}) {
+  const user = getSessionUser(req);
+  if (!user) {
+    sendAgentJson(res, 401, {
+      error: '未鉴权：请在 Authorization Header 中传入有效的 Bearer gzpat_... Token，或在网页登录后调用',
+    });
+    return true;
+  }
+
+  const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || '');
+  if (isMutating && user.authMethod !== 'bearer' && !hasCsrfHeader(req)) {
+    sendAgentJson(res, 403, { error: 'Forbidden' });
+    return true;
+  }
+
+  // 1. GET /api/agent/state
+  if (pathname === '/api/agent/state' && req.method === 'GET') {
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const alertsState = parseJsonSafe(wsCtx.storage['gzchart-alerts-v1'], { alerts: [] });
+    const paperSnap = loadPaperState(wsCtx.storage);
+    const paperMetrics = computePaperMetrics(paperSnap);
+
+    sendAgentJson(res, 200, {
+      ok: true,
+      user: { id: user.id, username: user.username },
+      revision: syncRec.revision,
+      activeTabId: wsCtx.activeTabId,
+      symbol: wsCtx.chart.symbol,
+      timeframe: wsCtx.chart.timeframe,
+      layout: wsCtx.wsDoc.layout || '1',
+      drawingCount: wsCtx.drawings.length,
+      alertCount: Array.isArray(alertsState?.alerts) ? alertsState.alerts.length : 0,
+      paperSummary: {
+        balance: paperSnap.balance,
+        equity: paperMetrics.equity,
+        unrealizedPnl: paperMetrics.unrealizedPnl,
+        leverage: paperMetrics.leverage,
+        openPositions: paperSnap.positions.length,
+        pendingOrders: paperSnap.pendingOrders.length,
+      },
+    });
+    return true;
+  }
+
+  // 2. GET /api/agent/drawings
+  if (pathname === '/api/agent/drawings' && req.method === 'GET') {
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: syncRec.revision,
+      symbol: wsCtx.chart.symbol,
+      timeframe: wsCtx.chart.timeframe,
+      count: wsCtx.drawings.length,
+      drawings: wsCtx.drawings,
+    });
+    return true;
+  }
+
+  // 3. POST /api/agent/drawings
+  if (pathname === '/api/agent/drawings' && req.method === 'POST') {
+    const body = await readJsonBody(req, 2 * 1024 * 1024);
+    const rawItems = Array.isArray(body?.drawings) ? body.drawings : [];
+    if (rawItems.length === 0 && !body?.replaceAll) {
+      sendAgentJson(res, 400, { error: 'drawings 必须是非空数组' });
+      return true;
+    }
+
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+
+    // Decision 3: Always target active chart; auto-switch if symbol or timeframe differs
+    if (typeof body?.symbol === 'string' && body.symbol.trim()) {
+      wsCtx.chart.symbol = normalizeSymbol(body.symbol);
+      delete wsCtx.chart.provider;
+    }
+    if (typeof body?.timeframe === 'string' && body.timeframe.trim()) {
+      wsCtx.chart.timeframe = body.timeframe.trim();
+    }
+
+    const normalized = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const resNorm = normalizeDrawingInput(rawItems[i]);
+      if (resNorm.error) {
+        sendAgentJson(res, 400, { error: `第 ${i + 1} 个绘图无效: ${resNorm.error}` });
+        return true;
+      }
+      normalized.push(resNorm.doc);
+    }
+
+    // Decision 4: Treat all drawings uniformly (no source separation)
+    if (body?.replaceAll) {
+      wsCtx.drawings = normalized;
+    } else {
+      const existingIds = new Set(wsCtx.drawings.map((d) => d?.id));
+      for (const d of normalized) {
+        if (existingIds.has(d.id)) {
+          wsCtx.drawings = wsCtx.drawings.map((cur) => (cur?.id === d.id ? d : cur));
+        } else {
+          wsCtx.drawings.push(d);
+        }
+      }
+    }
+
+    saveWorkspaceContext(syncRec.state, wsCtx);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: committed.revision,
+      symbol: wsCtx.chart.symbol,
+      timeframe: wsCtx.chart.timeframe,
+      addedCount: normalized.length,
+      totalDrawings: wsCtx.drawings.length,
+      added: normalized,
+    });
+    return true;
+  }
+
+  // 4. PATCH /api/agent/drawings/:id
+  if (pathname.startsWith('/api/agent/drawings/') && req.method === 'PATCH') {
+    const drawingId = decodeURIComponent(pathname.slice('/api/agent/drawings/'.length)).trim();
+    if (!drawingId) {
+      sendAgentJson(res, 400, { error: '缺少绘图 ID' });
+      return true;
+    }
+    const body = await readJsonBody(req, 512 * 1024);
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const idx = wsCtx.drawings.findIndex((d) => d?.id === drawingId);
+    if (idx < 0) {
+      sendAgentJson(res, 404, { error: `未找到绘图 ${drawingId}` });
+      return true;
+    }
+
+    const cur = { ...wsCtx.drawings[idx] };
+    if (Array.isArray(body?.anchors) && body.anchors.length > 0) {
+      const nextAnchors = normalizeAnchors({ anchors: body.anchors });
+      if (nextAnchors.length === 0) {
+        sendAgentJson(res, 400, { error: 'anchors 无效' });
+        return true;
+      }
+      cur.anchors = nextAnchors;
+    }
+    if (typeof body?.visible === 'boolean') cur.visible = body.visible;
+    if (typeof body?.locked === 'boolean') cur.locked = body.locked;
+
+    const nextStyle = { ...(cur.style || {}) };
+    if (typeof body?.lineColor === 'string' && body.lineColor.trim()) nextStyle.lineColor = body.lineColor.trim();
+    if (typeof body?.fillColor === 'string' && body.fillColor.trim()) nextStyle.fillColor = body.fillColor.trim();
+    if (typeof body?.lineWidth === 'number' && Number.isFinite(body.lineWidth)) nextStyle.lineWidth = body.lineWidth;
+    if (typeof body?.lineStyle === 'string' && ['solid', 'dashed', 'dotted'].includes(body.lineStyle)) {
+      nextStyle.lineStyle = body.lineStyle;
+    }
+    if (body?.style && typeof body.style === 'object') {
+      Object.assign(nextStyle, body.style);
+    }
+    cur.style = nextStyle;
+
+    if (typeof body?.label === 'string' || typeof body?.text === 'string') {
+      const textVal = typeof body?.label === 'string' ? body.label : body.text;
+      if (textVal === '') {
+        delete cur.text;
+      } else {
+        cur.text = {
+          ...(cur.text || {}),
+          value: textVal,
+          color: cur.text?.color || nextStyle.lineColor || TV_PRIMARY_BLUE,
+          size: cur.text?.size || 'md',
+          place: cur.text?.place || 'middle',
+          side: cur.text?.side || 'middle',
+        };
+      }
+    }
+
+    wsCtx.drawings[idx] = cur;
+    saveWorkspaceContext(syncRec.state, wsCtx);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: committed.revision,
+      drawing: cur,
+    });
+    return true;
+  }
+
+  // 5. DELETE /api/agent/drawings (or /api/agent/drawings/:id)
+  if (
+    (pathname === '/api/agent/drawings' || pathname.startsWith('/api/agent/drawings/')) &&
+    req.method === 'DELETE'
+  ) {
+    const pathId = pathname.startsWith('/api/agent/drawings/')
+      ? decodeURIComponent(pathname.slice('/api/agent/drawings/'.length)).trim()
+      : '';
+    let body = {};
+    try {
+      body = await readJsonBody(req, 256 * 1024);
+    } catch {
+      body = {};
+    }
+    const clearAll = Boolean(body?.all) || parsedUrl.searchParams.get('all') === '1';
+    const ids = new Set(
+      [
+        ...(Array.isArray(body?.ids) ? body.ids : []),
+        ...(pathId ? [pathId] : []),
+        ...(parsedUrl.searchParams.get('id') ? [parsedUrl.searchParams.get('id')] : []),
+      ].filter((x) => typeof x === 'string' && x)
+    );
+
+    if (!clearAll && ids.size === 0) {
+      sendAgentJson(res, 400, { error: '请提供要删除的 ids 或传入 all: true' });
+      return true;
+    }
+
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const before = wsCtx.drawings.length;
+    wsCtx.drawings = clearAll
+      ? []
+      : wsCtx.drawings.filter((d) => !ids.has(d?.id));
+    const removedCount = before - wsCtx.drawings.length;
+
+    saveWorkspaceContext(syncRec.state, wsCtx);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: committed.revision,
+      removedCount,
+      remainingDrawings: wsCtx.drawings.length,
+    });
+    return true;
+  }
+
+  // 6. Alerts endpoints (/api/agent/alerts)
+  if (pathname === '/api/agent/alerts' && req.method === 'GET') {
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || {};
+    const parsed = parseJsonSafe(storage['gzchart-alerts-v1'], { alerts: [], logs: [] });
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: syncRec.revision,
+      alerts: Array.isArray(parsed?.alerts) ? parsed.alerts : [],
+    });
+    return true;
+  }
+
+  if (pathname === '/api/agent/alerts' && req.method === 'POST') {
+    const body = await readJsonBody(req, 128 * 1024);
+    const validConditions = new Set(['crossing', 'crossing_up', 'crossing_down', 'greater_than', 'less_than']);
+    const symbol = normalizeSymbol(body?.symbol);
+    const targetPrice = Number(body?.targetPrice);
+    const condition = validConditions.has(body?.condition) ? body.condition : 'crossing';
+    if (!symbol) {
+      sendAgentJson(res, 400, { error: '缺少品种 symbol' });
+      return true;
+    }
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+      sendAgentJson(res, 400, { error: 'targetPrice 必须大于 0' });
+      return true;
+    }
+
+    const display = symbol.includes(':') ? symbol.split(':', 2)[1] : symbol;
+    const alertObj = {
+      id: makeId('alt'),
+      symbol,
+      display,
+      condition,
+      targetPrice,
+      frequency: body?.frequency === 'every_time' ? 'every_time' : 'once',
+      status: 'active',
+      name: typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : `${display} ${condition} ${targetPrice}`,
+      message: typeof body?.message === 'string' && body.message.trim() ? body.message.trim() : undefined,
+      sound: body?.sound !== false,
+      notifyBrowser: Boolean(body?.notifyBrowser),
+      notifyWechat: body?.notifyWechat !== false,
+      createdAt: Date.now(),
+    };
+
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const parsed = parseJsonSafe(storage['gzchart-alerts-v1'], { alerts: [], logs: [] });
+    const nextAlerts = [alertObj, ...(Array.isArray(parsed?.alerts) ? parsed.alerts : [])];
+    storage['gzchart-alerts-v1'] = JSON.stringify({
+      alerts: nextAlerts,
+      logs: Array.isArray(parsed?.logs) ? parsed.logs : [],
+    });
+
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: committed.revision,
+      alert: alertObj,
+      totalAlerts: nextAlerts.length,
+    });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/agent/alerts/') && req.method === 'DELETE') {
+    const alertId = decodeURIComponent(pathname.slice('/api/agent/alerts/'.length)).trim();
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const parsed = parseJsonSafe(storage['gzchart-alerts-v1'], { alerts: [], logs: [] });
+    const prev = Array.isArray(parsed?.alerts) ? parsed.alerts : [];
+    const next = prev.filter((a) => a?.id !== alertId);
+    if (next.length === prev.length) {
+      sendAgentJson(res, 404, { error: `未找到警报 ${alertId}` });
+      return true;
+    }
+    storage['gzchart-alerts-v1'] = JSON.stringify({
+      alerts: next,
+      logs: Array.isArray(parsed?.logs) ? parsed.logs : [],
+    });
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, { ok: true, revision: committed.revision, totalAlerts: next.length });
+    return true;
+  }
+
+  // 7. Paper trading endpoints (/api/agent/paper*)
+  if (pathname === '/api/agent/paper' && req.method === 'GET') {
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || {};
+    const snap = loadPaperState(storage);
+    const metrics = computePaperMetrics(snap);
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: syncRec.revision,
+      account: {
+        config: snap.config,
+        balance: snap.balance,
+        equity: metrics.equity,
+        unrealizedPnl: metrics.unrealizedPnl,
+        usedMargin: metrics.usedMargin,
+        freeMargin: metrics.freeMargin,
+        marginLevelPct: metrics.marginLevelPct,
+        positions: snap.positions,
+        pendingOrders: snap.pendingOrders,
+        recentClosedTrades: snap.closedTrades.slice(-20).reverse(),
+      },
+    });
+    return true;
+  }
+
+  if (pathname === '/api/agent/paper/order' && req.method === 'POST') {
+    const body = await readJsonBody(req, 128 * 1024);
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const symbol = normalizeSymbol(body?.symbol || wsCtx.chart.symbol);
+    const side = body?.side === 'short' ? 'short' : body?.side === 'long' ? 'long' : null;
+    if (!symbol || !side) {
+      sendAgentJson(res, 400, { error: '请提供有效 symbol 与 side ("long" | "short")' });
+      return true;
+    }
+
+    const snap = loadPaperState(wsCtx.storage);
+    const metrics = computePaperMetrics(snap);
+    const sl = typeof body?.sl === 'number' && Number.isFinite(body.sl) ? body.sl : undefined;
+    const tp = typeof body?.tp === 'number' && Number.isFinite(body.tp) ? body.tp : undefined;
+
+    let marketPrice =
+      typeof body?.currentPrice === 'number' && body.currentPrice > 0
+        ? body.currentPrice
+        : snap.lastMarkPriceBySymbol[symbol];
+    if ((!marketPrice || marketPrice <= 0) && typeof helpers.fetchLatestPrice === 'function') {
+      marketPrice = await helpers.fetchLatestPrice(symbol).catch(() => undefined);
+    }
+
+    const isPending = body?.orderType === 'pending' || body?.orderType === 'limit' || body?.orderType === 'stop';
+    if (isPending) {
+      const triggerPrice = Number(body?.price);
+      if (!Number.isFinite(triggerPrice) || triggerPrice <= 0) {
+        sendAgentJson(res, 400, { error: '条件挂单必须提供有效的 trigger price' });
+        return true;
+      }
+      const slTpErr = validatePaperSlTp(side, triggerPrice, sl, tp);
+      if (slTpErr) {
+        sendAgentJson(res, 400, { error: slTpErr });
+        return true;
+      }
+      const refCurr = marketPrice && marketPrice > 0 ? marketPrice : triggerPrice;
+      const qty =
+        typeof body?.qty === 'number' && body.qty > 0
+          ? round4(body.qty)
+          : body?.riskPct > 0 && sl !== undefined && Math.abs(triggerPrice - sl) > 0
+            ? round4((metrics.equity * (body.riskPct / 100)) / Math.abs(triggerPrice - sl))
+            : snap.config.defaultQty;
+      if (!Number.isFinite(qty) || qty <= 0) {
+        sendAgentJson(res, 400, { error: '下单数量无效' });
+        return true;
+      }
+      const requiredMargin = (qty * triggerPrice) / metrics.leverage;
+      if (requiredMargin > metrics.freeMargin + 1e-6) {
+        sendAgentJson(res, 400, {
+          error: `保证金不足：需要 $${requiredMargin.toFixed(2)}，可用 $${Math.max(0, metrics.freeMargin).toFixed(2)}`,
+        });
+        return true;
+      }
+      const orderType =
+        side === 'long'
+          ? triggerPrice <= refCurr
+            ? 'limit'
+            : 'stop'
+          : triggerPrice >= refCurr
+            ? 'limit'
+            : 'stop';
+      const order = {
+        id: makeId('pord'),
+        symbol,
+        side,
+        orderType,
+        price: triggerPrice,
+        qty,
+        sl,
+        tp,
+        createdAt: Date.now(),
+        note: typeof body?.note === 'string' ? body.note : 'Agent 下单',
+      };
+      snap.pendingOrders.push(order);
+      if (refCurr > 0) snap.lastMarkPriceBySymbol[symbol] = refCurr;
+      wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+      const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+      sendAgentJson(res, 200, { ok: true, revision: committed.revision, order });
+      return true;
+    }
+
+    const basePrice = typeof body?.price === 'number' && body.price > 0 ? body.price : marketPrice;
+    if (!basePrice || !Number.isFinite(basePrice) || basePrice <= 0) {
+      sendAgentJson(res, 400, { error: `无法获取 ${symbol} 当前市价，请显式传入 price` });
+      return true;
+    }
+    const execPrice = applyPaperSlippage(basePrice, side === 'long' ? 'buy' : 'sell', snap.config.slippageBps);
+    const slTpErr = validatePaperSlTp(side, execPrice, sl, tp);
+    if (slTpErr) {
+      sendAgentJson(res, 400, { error: slTpErr });
+      return true;
+    }
+    const qty =
+      typeof body?.qty === 'number' && body.qty > 0
+        ? round4(body.qty)
+        : body?.riskPct > 0 && sl !== undefined && Math.abs(execPrice - sl) > 0
+          ? round4((metrics.equity * (body.riskPct / 100)) / Math.abs(execPrice - sl))
+          : snap.config.defaultQty;
+    if (!Number.isFinite(qty) || qty <= 0) {
+      sendAgentJson(res, 400, { error: '下单数量无效' });
+      return true;
+    }
+    const requiredMargin = (qty * execPrice) / metrics.leverage;
+    if (requiredMargin > metrics.freeMargin + 1e-6) {
+      sendAgentJson(res, 400, {
+        error: `保证金不足：需要 $${requiredMargin.toFixed(2)}，可用 $${Math.max(0, metrics.freeMargin).toFixed(2)}`,
+      });
+      return true;
+    }
+    const entryFee = execPrice * qty * (metrics.feeRate / 100);
+    const initialRisk = sl !== undefined ? Math.abs(execPrice - sl) * qty : undefined;
+    snap.balance -= entryFee;
+    const nowTime = Date.now();
+    const pos = {
+      id: makeId('ppos'),
+      symbol,
+      side,
+      qty,
+      originalQty: qty,
+      entryPrice: execPrice,
+      entryTime: nowTime,
+      sl,
+      tp,
+      initialRisk,
+      originalInitialRisk: initialRisk,
+      entryFee,
+      barsHeld: 0,
+      note: typeof body?.note === 'string' ? body.note : 'Agent 市价下单',
+    };
+    snap.positions.push(pos);
+    snap.lastMarkPriceBySymbol[symbol] = basePrice;
+    snap.lastBarTimeBySymbol[symbol] = Math.max(snap.lastBarTimeBySymbol[symbol] || 0, nowTime);
+    wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/agent/paper/position/') && req.method === 'PATCH') {
+    const posId = decodeURIComponent(pathname.slice('/api/agent/paper/position/'.length)).trim();
+    const body = await readJsonBody(req, 64 * 1024);
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const snap = loadPaperState(storage);
+    const idx = snap.positions.findIndex((p) => p.id === posId);
+    if (idx < 0) {
+      sendAgentJson(res, 404, { error: `未找到持仓 ${posId}` });
+      return true;
+    }
+
+    const pos = { ...snap.positions[idx] };
+    const sym = normalizeSymbol(pos.symbol);
+    let mark = snap.lastMarkPriceBySymbol[sym];
+    if ((!mark || mark <= 0) && typeof helpers.fetchLatestPrice === 'function') {
+      mark = await helpers.fetchLatestPrice(sym).catch(() => undefined);
+    }
+    const refPrice = mark && mark > 0 ? mark : pos.entryPrice;
+
+    if (body?.breakeven) {
+      const inProfit = pos.side === 'long' ? refPrice > pos.entryPrice : refPrice < pos.entryPrice;
+      if (!inProfit) {
+        sendAgentJson(res, 400, { error: '当前持仓未处于浮盈状态，无法移至保本' });
+        return true;
+      }
+      pos.sl = pos.entryPrice;
+    } else {
+      const nextSl = body?.sl === null ? undefined : typeof body?.sl === 'number' ? body.sl : pos.sl;
+      const nextTp = body?.tp === null ? undefined : typeof body?.tp === 'number' ? body.tp : pos.tp;
+      const err = validatePaperSlTp(pos.side, refPrice, nextSl, nextTp);
+      if (err) {
+        sendAgentJson(res, 400, { error: err });
+        return true;
+      }
+      pos.sl = nextSl;
+      pos.tp = nextTp;
+    }
+
+    snap.positions[idx] = pos;
+    storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos });
+    return true;
+  }
+
+  if (pathname === '/api/agent/paper/close' && req.method === 'POST') {
+    const body = await readJsonBody(req, 64 * 1024);
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const snap = loadPaperState(storage);
+    const feeRate = Number(snap.config.feeRatePct) || 0;
+    const nowTime = Date.now();
+
+    const settlePosition = async (pos, reason, explicitPrice, partialQty) => {
+      const sym = normalizeSymbol(pos.symbol);
+      let rawPrice = explicitPrice ?? snap.lastMarkPriceBySymbol[sym];
+      if ((!rawPrice || rawPrice <= 0) && typeof helpers.fetchLatestPrice === 'function') {
+        rawPrice = await helpers.fetchLatestPrice(sym).catch(() => undefined);
+      }
+      const exitBase = rawPrice && rawPrice > 0 ? rawPrice : pos.entryPrice;
+      const execPrice = applyPaperSlippage(
+        exitBase,
+        pos.side === 'long' ? 'sell' : 'buy',
+        snap.config.slippageBps
+      );
+
+      const closeQty =
+        partialQty && partialQty > 0 && partialQty < pos.qty - 1e-8 ? round4(partialQty) : pos.qty;
+      const isPartial = closeQty < pos.qty - 1e-8;
+      const ratio = closeQty / pos.qty;
+      const usedEntryFee = pos.entryFee * ratio;
+      const diff = pos.side === 'long' ? execPrice - pos.entryPrice : pos.entryPrice - execPrice;
+      const grossPnl = diff * closeQty;
+      const exitFee = execPrice * closeQty * (feeRate / 100);
+      const totalFee = usedEntryFee + exitFee;
+      const netPnl = grossPnl - totalFee;
+      snap.balance += grossPnl - exitFee;
+      const notional = pos.entryPrice * closeQty;
+      const closedRisk = pos.initialRisk !== undefined ? pos.initialRisk * ratio : undefined;
+      const trade = {
+        id: makeId('ptrd'),
+        positionId: pos.id,
+        symbol: pos.symbol,
+        side: pos.side,
+        qty: closeQty,
+        entryPrice: pos.entryPrice,
+        exitPrice: execPrice,
+        entryTime: pos.entryTime,
+        exitTime: nowTime,
+        sl: pos.sl,
+        tp: pos.tp,
+        initialRisk: closedRisk,
+        grossPnl,
+        fee: totalFee,
+        netPnl,
+        returnPct: notional > 0 ? (netPnl / notional) * 100 : 0,
+        rMultiple: closedRisk && closedRisk > 0 ? netPnl / closedRisk : null,
+        barsHeld: pos.barsHeld || 0,
+        exitReason: isPartial ? 'Partial' : reason,
+        balanceAfter: snap.balance,
+      };
+      snap.closedTrades.push(trade);
+      return { trade, isPartial, remainQty: round4(pos.qty - closeQty), usedEntryFee, closedRisk };
+    };
+
+    if (body?.closeAll) {
+      const symFilter = body?.symbol ? normalizeSymbol(body.symbol) : null;
+      const remaining = [];
+      const closed = [];
+      for (const pos of snap.positions) {
+        if (symFilter && normalizeSymbol(pos.symbol) !== symFilter) {
+          remaining.push(pos);
+          continue;
+        }
+        const resSettle = await settlePosition(pos, 'CloseAll', body?.price, null);
+        closed.push(resSettle.trade);
+      }
+      snap.positions = remaining;
+      storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+      const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+      sendAgentJson(res, 200, { ok: true, revision: committed.revision, closedCount: closed.length, closed });
+      return true;
+    }
+
+    const posId = String(body?.positionId || '').trim();
+    const idx = snap.positions.findIndex((p) => p.id === posId);
+    if (idx < 0) {
+      sendAgentJson(res, 404, { error: `未找到持仓 ${posId}` });
+      return true;
+    }
+    const targetPos = snap.positions[idx];
+    const reqQty = typeof body?.qty === 'number' && body.qty > 0 ? body.qty : null;
+    const settled = await settlePosition(targetPos, 'Manual', body?.price, reqQty);
+    if (settled.isPartial) {
+      snap.positions[idx] = {
+        ...targetPos,
+        qty: settled.remainQty,
+        originalQty: targetPos.originalQty ?? targetPos.qty,
+        entryFee: Math.max(0, targetPos.entryFee - settled.usedEntryFee),
+        initialRisk:
+          targetPos.initialRisk !== undefined
+            ? Math.max(0, targetPos.initialRisk - (settled.closedRisk ?? 0))
+            : undefined,
+      };
+    } else {
+      snap.positions = snap.positions.filter((p) => p.id !== posId);
+    }
+    storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, {
+      ok: true,
+      revision: committed.revision,
+      trade: settled.trade,
+      remainingPosition: settled.isPartial ? snap.positions[idx] : null,
+    });
+    return true;
+  }
+
+  if (pathname.startsWith('/api/agent/paper/order/') && req.method === 'DELETE') {
+    const orderId = decodeURIComponent(pathname.slice('/api/agent/paper/order/'.length)).trim();
+    const syncRec = readUserSyncRecord(user.id);
+    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const snap = loadPaperState(storage);
+    const before = snap.pendingOrders.length;
+    snap.pendingOrders = snap.pendingOrders.filter((o) => o.id !== orderId);
+    if (snap.pendingOrders.length === before) {
+      sendAgentJson(res, 404, { error: `未找到挂单 ${orderId}` });
+      return true;
+    }
+    storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    sendAgentJson(res, 200, { ok: true, revision: committed.revision, remainingOrders: snap.pendingOrders.length });
+    return true;
+  }
+
+  sendAgentJson(res, 404, { error: 'Unknown agent endpoint' });
+  return true;
+}
