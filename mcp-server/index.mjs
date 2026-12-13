@@ -112,6 +112,10 @@ const DrawingItemSchema = z.object({
   lineWidth: z.number().min(1).max(8).optional().describe('线宽 1-8，默认 2'),
   lineStyle: z.enum(['solid', 'dashed', 'dotted']).optional().describe('线型：solid / dashed / dotted'),
   showMidline: z.boolean().optional().describe('平行通道是否显示中线（默认 true）'),
+  showOn: z
+    .array(z.enum(['s', '1', '5', '15', '60', '240', 'D', 'W', 'M']))
+    .optional()
+    .describe('可选周期可见性过滤，如 ["240"] 仅在4H显示、["60"] 仅在1H显示、["60","240"] 在1H与4H显示；不填或传 [] 表示全周期显示'),
 });
 
 const server = new McpServer({
@@ -284,6 +288,11 @@ server.registerTool(
       lineStyle: z.enum(['solid', 'dashed', 'dotted']).optional().describe('新的线型'),
       visible: z.boolean().optional().describe('显示或隐藏'),
       locked: z.boolean().optional().describe('锁定或解锁'),
+      showOn: z
+        .array(z.enum(['s', '1', '5', '15', '60', '240', 'D', 'W', 'M']))
+        .nullable()
+        .optional()
+        .describe('可选周期可见性过滤，如 ["240"] 仅在4H显示、["60"] 仅在1H显示、["5","15"] 在5m/15m显示；传 [] 或 null 恢复全周期显示'),
     },
   },
   wrap(async ({ id, ...patch }) =>

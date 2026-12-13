@@ -5,6 +5,70 @@ import { commitUserSyncState, readUserSyncRecord } from './syncStore.mjs';
 const TV_PRIMARY_BLUE = '#2962FF';
 const TV_PRIMARY_FILL = 'rgba(41, 98, 255, 0.2)';
 
+const SHOW_ON_BANDS = ['s', '1', '5', '15', '60', '240', 'D', 'W', 'M'];
+const SHOW_ON_ALIASES = {
+  s: 's',
+  S: 's',
+  sec: 's',
+  SEC: 's',
+  '1s': 's',
+  '1S': 's',
+  '15s': 's',
+  '30s': 's',
+  '1': '1',
+  '1m': '1',
+  '5': '5',
+  '5m': '5',
+  '5M': '5',
+  '15': '15',
+  '15m': '15',
+  '15M': '15',
+  '60': '60',
+  '60m': '60',
+  '60M': '60',
+  '1h': '60',
+  '1H': '60',
+  '240': '240',
+  '240m': '240',
+  '240M': '240',
+  '4h': '240',
+  '4H': '240',
+  D: 'D',
+  d: 'D',
+  '1D': 'D',
+  '1d': 'D',
+  W: 'W',
+  w: 'W',
+  '1W': 'W',
+  '1w': 'W',
+  M: 'M',
+  '1M': 'M',
+};
+
+function normalizeShowOn(raw) {
+  if (raw === undefined || raw === null) return { value: undefined };
+  if (!Array.isArray(raw)) {
+    return {
+      error: 'showOn 必须是周期数组，例如 ["60", "240"]，或传 [] / null 恢复全周期显示',
+    };
+  }
+  if (raw.length === 0) return { value: undefined };
+
+  const selected = new Set();
+  for (const item of raw) {
+    const keyStr = typeof item === 'string' || typeof item === 'number' ? String(item).trim() : '';
+    const mapped = keyStr ? SHOW_ON_ALIASES[keyStr] : undefined;
+    if (!mapped) {
+      return {
+        error: `showOn 包含不支持的周期值 "${String(item)}"，允许值: ${SHOW_ON_BANDS.join(', ')}（兼容 5m/15m/1h/4h/1d/1w/1M）`,
+      };
+    }
+    selected.add(mapped);
+  }
+  const ordered = SHOW_ON_BANDS.filter((band) => selected.has(band));
+  return { value: ordered.length > 0 ? ordered : undefined };
+}
+
 const TOOL_TYPE_ALIASES = {
   trendline: 'trendline',
   trend_line: 'trendline',
@@ -376,6 +440,11 @@ function normalizeDrawingInput(rawInput) {
           : true;
   }
 
+  const showOnRes = normalizeShowOn(rawInput.showOn);
+  if (showOnRes.error) {
+    return { error: showOnRes.error };
+  }
+
   const doc = {
     id: typeof rawInput.id === 'string' && rawInput.id.trim() ? rawInput.id.trim() : makeId('drw'),
     type: canonicalType,
@@ -385,6 +454,7 @@ function normalizeDrawingInput(rawInput) {
     locked: Boolean(rawInput.locked),
     createdAt: typeof rawInput.createdAt === 'number' ? rawInput.createdAt : Date.now(),
     style,
+    ...(showOnRes.value ? { showOn: showOnRes.value } : {}),
   };
 
   const labelStr =
@@ -783,6 +853,19 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
       if (resolved) nextText.color = resolved;
       else delete nextText.color;
       cur.text = nextText;
+    }
+
+    if (body?.showOn !== undefined) {
+      const showOnRes = normalizeShowOn(body.showOn);
+      if (showOnRes.error) {
+        sendAgentJson(res, 400, { error: showOnRes.error });
+        return true;
+      }
+      if (showOnRes.value) {
+        cur.showOn = showOnRes.value;
+      } else {
+        delete cur.showOn;
+      }
     }
 
     bucketList[idx] = cur;
