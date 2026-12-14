@@ -173,26 +173,52 @@ server.registerTool(
   })
 );
 
+function parseEndTimeToSec(endTime) {
+  if (typeof endTime === 'number' && Number.isFinite(endTime) && endTime > 0) {
+    return endTime > 1e11 ? Math.floor(endTime / 1000) : Math.floor(endTime);
+  }
+  if (typeof endTime === 'string' && endTime.trim()) {
+    const raw = endTime.trim();
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum > 1e11 ? Math.floor(asNum / 1000) : Math.floor(asNum);
+    }
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.floor(ms / 1000);
+    }
+  }
+  return null;
+}
+
 server.registerTool(
   'get_candles',
   {
     description:
-      '获取指定品种和周期的精确 OHLCV K线数据与高低点摘要，用于计算支撑阻力、趋势线锚点、FVG/OB 区间或斐波那契极值',
+      '获取指定品种和周期的精确 OHLCV K线数据与高低点摘要（单次最多 1500 根，支持 endTime 游标向前回溯），用于计算支撑阻力、趋势线锚点、FVG/OB 区间或斐波那契极值',
     inputSchema: {
       symbol: z.string().describe('完整品种代码，例如 BINANCE:BTCUSDT.P 或 ICMARKETS:XAUUSD'),
       timeframe: z
         .string()
         .default('15')
         .describe('周期：1 / 5 / 15 / 30 / 60 / 240 / D / W（也支持 3m / 2h / 8h 等自定义周期）'),
-      count: z.number().int().min(10).max(500).optional().describe('拉取最新 K 线数量（默认 120）'),
+      count: z.number().int().min(10).max(1500).optional().describe('拉取 K 线数量（默认 120，最大 1500）'),
+      endTime: z
+        .union([z.number(), z.string()])
+        .optional()
+        .describe('可选截止时间游标（Unix 毫秒、Unix 秒或 ISO 时间字符串），拉取该时刻之前的 count 根 K 线'),
     },
   },
-  wrap(async ({ symbol, timeframe = '15', count = 120 }) => {
+  wrap(async ({ symbol, timeframe = '15', count = 120, endTime }) => {
     const qs = new URLSearchParams({
       symbol,
       timeframe,
       count: String(count),
     });
+    const toSec = parseEndTimeToSec(endTime);
+    if (toSec !== null && toSec > 0) {
+      qs.set('to', String(toSec));
+    }
     const data = await apiFetch(`/api/market/candles?${qs.toString()}`, { requireAuth: false });
     const rawBars = Array.isArray(data?.bars) ? data.bars : [];
     let highBar = null;
@@ -387,6 +413,27 @@ server.registerTool(
   )
 );
 
+server.registerTool(
+  'send_wechat_notice',
+  {
+    description:
+      '不创建假价格警报，直接通过服务端微信测试号发送结构化行情/风控通知卡片（点击卡片直达对应品种与周期；自带 10 秒去重与每分钟 10 条防刷屏保护）',
+    inputSchema: {
+      symbol: z.string().optional().describe('可选品种代码（如 ICMARKETS:USTEC；默认回退当前主图品种）'),
+      timeframe: z.string().optional().describe('可选周期（如 5 / 15 / 60；用于拼接微信跳转链接 &tf=）'),
+      title: z.string().min(1).describe('通知标题/触发原因（如 "模拟开空成交"、"到达 1:1.5 移至保本"）'),
+      price: z.union([z.number(), z.string()]).optional().describe('可选价格展示值（不填自动取标记价或 "-"）'),
+      message: z.string().min(1).describe('通知正文备注（上限约 300 字，包含入场/止损/目标/逻辑说明）'),
+    },
+  },
+  wrap(async (args) =>
+    apiFetch('/api/agent/notify/wechat', {
+      method: 'POST',
+      body: args,
+    })
+  )
+);
+
 // 4. Live Paper Trading tools
 server.registerTool(
   'get_paper_account',
@@ -410,6 +457,11 @@ server.registerTool(
       sl: z.number().positive().optional().describe('止损价 (SL)'),
       tp: z.number().positive().optional().describe('止盈价 (TP)'),
       note: z.string().optional().describe('下单备注'),
+      notifyWechat: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe('操作成功后是否自动推送微信通知卡片（默认 false；微信超时或未就绪绝不影响模拟盘成交）'),
     },
   },
   wrap(async (args) =>
@@ -429,6 +481,11 @@ server.registerTool(
       sl: z.number().positive().nullable().optional().describe('新止损价（传 null 清除）'),
       tp: z.number().positive().nullable().optional().describe('新止盈价（传 null 清除）'),
       breakeven: z.boolean().optional().describe('设为 true 时将浮盈持仓的止损移至开仓价（保本）'),
+      notifyWechat: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe('操作成功后是否自动推送微信通知卡片（默认 false；微信异常不影响持仓修改）'),
     },
   },
   wrap(async ({ positionId, ...patch }) =>
@@ -449,6 +506,11 @@ server.registerTool(
       closeAll: z.boolean().optional().describe('设为 true 时一键全平所有持仓（可配合 symbol 过滤）'),
       symbol: z.string().optional().describe('配合 closeAll 使用的品种过滤'),
       price: z.number().positive().optional().describe('可选指定平仓价格（默认自动读取最新市价）'),
+      notifyWechat: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe('平仓成功后是否自动推送微信通知卡片（默认 false；微信异常不影响平仓成交）'),
     },
   },
   wrap(async (args) =>

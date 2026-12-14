@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
-import { getSessionUser, hasCsrfHeader } from './auth.mjs';
+import { computeUid, getSessionUser, hasCsrfHeader } from './auth.mjs';
 import { commitUserSyncState, readUserSyncRecord } from './syncStore.mjs';
+import {
+  buildChartJumpUrl,
+  buildPriceAlertTemplateData,
+  formatBeijingTime,
+  getWechatConfig,
+  sendWechatTemplateMessage,
+} from './wechatNotify.mjs';
 
 const TV_PRIMARY_BLUE = '#2962FF';
 const TV_PRIMARY_FILL = 'rgba(41, 98, 255, 0.2)';
@@ -152,6 +159,179 @@ function normalizeEpochMs(val, fallbackMs = Date.now()) {
 
 function round4(n) {
   return Math.round(n * 10000) / 10000;
+}
+
+const AGENT_WECHAT_DEDUP_MS = 10_000;
+const AGENT_WECHAT_RATE_WINDOW_MS = 60_000;
+const AGENT_WECHAT_RATE_LIMIT = 10;
+const agentWechatDedupMap = new Map();
+const agentWechatRateMap = new Map();
+
+function clipText(str, maxLen) {
+  const s = String(str ?? '').trim();
+  if (!s) return '';
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+function isUserAllowedWechatPush(user) {
+  const rawUsers = String(process.env.WECHAT_ALERT_USER || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (rawUsers.length === 0) return true;
+  const allowedUids = new Set(rawUsers.map((u) => computeUid(u)));
+  return allowedUids.has(user.id);
+}
+
+async function sendAgentWechatCard(
+  {
+    user,
+    symbol,
+    timeframe,
+    title,
+    priceText,
+    message,
+    label,
+    enforceRateLimit = true,
+  },
+  helpers = {}
+) {
+  if (!isUserAllowedWechatPush(user)) {
+    return {
+      ok: false,
+      status: 403,
+      wechatNotified: false,
+      error: '当前账号不在 WECHAT_ALERT_USER 允许推送名单内',
+    };
+  }
+
+  const sendFn =
+    typeof helpers?.sendWechat === 'function' ? helpers.sendWechat : sendWechatTemplateMessage;
+  if (typeof helpers?.sendWechat !== 'function') {
+    const cfg = getWechatConfig();
+    if (!cfg.pushReady) {
+      return {
+        ok: false,
+        status: 400,
+        wechatNotified: false,
+        error:
+          '微信推送未就绪：请先在服务端环境变量中配置 WECHAT_APP_ID / WECHAT_APP_SECRET / WECHAT_OPEN_ID / WECHAT_TEMPLATE_ID',
+      };
+    }
+  }
+
+  const cleanSym = normalizeSymbol(symbol) || '';
+  const cleanTitle = clipText(title, 80);
+  const cleanMsg = clipText(message, 300);
+  const cleanPrice = clipText(priceText ?? '-', 40) || '-';
+  const now = Date.now();
+
+  if (enforceRateLimit) {
+    const dedupKey = `${user.id}|${cleanSym}|${cleanTitle}|${cleanMsg}`;
+    const lastDedupAt = agentWechatDedupMap.get(dedupKey) || 0;
+    if (now - lastDedupAt < AGENT_WECHAT_DEDUP_MS) {
+      return {
+        ok: true,
+        status: 200,
+        deduplicated: true,
+        wechatNotified: false,
+        message: '10 秒内已发送过相同通知，本次已自动去重跳过',
+      };
+    }
+
+    const recentTimes = (agentWechatRateMap.get(user.id) || []).filter(
+      (t) => now - t < AGENT_WECHAT_RATE_WINDOW_MS
+    );
+    if (recentTimes.length >= AGENT_WECHAT_RATE_LIMIT) {
+      agentWechatRateMap.set(user.id, recentTimes);
+      return {
+        ok: false,
+        status: 429,
+        wechatNotified: false,
+        error: `微信通知触发频控（每分钟上限 ${AGENT_WECHAT_RATE_LIMIT} 条），请稍后再试`,
+      };
+    }
+  }
+
+  const jumpUrl = buildChartJumpUrl(cleanSym, timeframe ? String(timeframe).trim() : undefined);
+  const data = buildPriceAlertTemplateData({
+    symbolText: cleanSym || 'GZchart',
+    priceText: cleanPrice,
+    conditionText: cleanTitle,
+    timeText: formatBeijingTime(now),
+    remarkText: cleanMsg,
+  });
+
+  try {
+    const pushRes = await sendFn({
+      url: jumpUrl,
+      data,
+      label: label || `Agent推送 ${cleanSym || cleanTitle}`,
+    });
+    const results = Array.isArray(pushRes?.results) ? pushRes.results : [];
+    const sent = results.filter((r) => r?.ok).length;
+    const total = results.length;
+    if (pushRes?.ok === false) {
+      const firstErr = results.find((r) => r?.error)?.error || pushRes?.error || '微信模板消息发送失败';
+      return {
+        ok: false,
+        status: 502,
+        wechatNotified: false,
+        error: firstErr,
+      };
+    }
+
+    if (enforceRateLimit) {
+      const dedupKey = `${user.id}|${cleanSym}|${cleanTitle}|${cleanMsg}`;
+      agentWechatDedupMap.set(dedupKey, now);
+      const recentTimes = (agentWechatRateMap.get(user.id) || []).filter(
+        (t) => now - t < AGENT_WECHAT_RATE_WINDOW_MS
+      );
+      recentTimes.push(now);
+      agentWechatRateMap.set(user.id, recentTimes);
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      wechatNotified: true,
+      url: jumpUrl,
+      sent: total > 0 ? sent : 1,
+      total: total > 0 ? total : 1,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      wechatNotified: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function trySendPaperWechatNotice(user, payload, helpers) {
+  try {
+    const res = await sendAgentWechatCard(
+      {
+        user,
+        ...payload,
+        enforceRateLimit: false,
+      },
+      helpers
+    );
+    if (res.wechatNotified) {
+      return { wechatNotified: true };
+    }
+    return {
+      wechatNotified: false,
+      wechatError: res.error || '微信通知未发送',
+    };
+  } catch (err) {
+    return {
+      wechatNotified: false,
+      wechatError: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 function makeId(prefix) {
@@ -1069,6 +1249,62 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     return true;
   }
 
+  // 6B. Direct Agent WeChat notification endpoint (POST /api/agent/notify/wechat)
+  if (pathname === '/api/agent/notify/wechat' && req.method === 'POST') {
+    const body = await readJsonBody(req, 64 * 1024);
+    const title = typeof body?.title === 'string' ? body.title.trim() : '';
+    const message = typeof body?.message === 'string' ? body.message.trim() : '';
+    if (!title) {
+      sendAgentJson(res, 400, { error: '缺少必填字段 title' });
+      return true;
+    }
+    if (!message) {
+      sendAgentJson(res, 400, { error: '缺少必填字段 message' });
+      return true;
+    }
+
+    const syncRec = readUserSyncRecord(user.id);
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const symbol = normalizeSymbol(body?.symbol || wsCtx.chart.symbol);
+    const timeframe =
+      typeof body?.timeframe === 'string' && body.timeframe.trim() ? body.timeframe.trim() : undefined;
+    const snap = loadPaperState(wsCtx.storage);
+    const rawPrice = body?.price;
+    const priceText =
+      rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== ''
+        ? String(rawPrice).trim()
+        : snap.lastMarkPriceBySymbol[symbol] > 0
+          ? String(snap.lastMarkPriceBySymbol[symbol])
+          : '-';
+
+    const pushRes = await sendAgentWechatCard(
+      {
+        user,
+        symbol,
+        timeframe,
+        title,
+        priceText,
+        message,
+        label: `Agent直推 ${symbol || title}`,
+        enforceRateLimit: true,
+      },
+      helpers
+    );
+
+    sendAgentJson(res, pushRes.status || (pushRes.ok ? 200 : 500), {
+      ok: Boolean(pushRes.ok),
+      wechatNotified: Boolean(pushRes.wechatNotified),
+      ...(pushRes.deduplicated ? { deduplicated: true, message: pushRes.message } : {}),
+      ...(pushRes.url ? { url: pushRes.url, sent: pushRes.sent, total: pushRes.total } : {}),
+      symbol,
+      ...(timeframe ? { timeframe } : {}),
+      title: clipText(title, 80),
+      price: priceText,
+      ...(pushRes.error ? { error: pushRes.error } : {}),
+    });
+    return true;
+  }
+
   // 7. Paper trading endpoints (/api/agent/paper*)
   if (pathname === '/api/agent/paper' && req.method === 'GET') {
     const syncRec = readUserSyncRecord(user.id);
@@ -1172,7 +1408,27 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
       if (refCurr > 0) snap.lastMarkPriceBySymbol[symbol] = refCurr;
       wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
       const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-      sendAgentJson(res, 200, { ok: true, revision: committed.revision, order });
+      let wechatMeta = {};
+      if (body?.notifyWechat === true) {
+        const msgParts = [
+          `类型: ${orderType.toUpperCase()} 条件挂单`,
+          `数量: ${qty}`,
+          `SL: ${sl ?? '未设'} | TP: ${tp ?? '未设'}`,
+          order.note ? `备注: ${order.note}` : '',
+        ].filter(Boolean);
+        wechatMeta = await trySendPaperWechatNotice(
+          user,
+          {
+            symbol,
+            timeframe: wsCtx.chart.timeframe,
+            title: side === 'long' ? '模拟挂单 · 多单已挂' : '模拟挂单 · 空单已挂',
+            priceText: String(triggerPrice),
+            message: msgParts.join(' | '),
+          },
+          helpers
+        );
+      }
+      sendAgentJson(res, 200, { ok: true, revision: committed.revision, order, ...wechatMeta });
       return true;
     }
 
@@ -1229,7 +1485,27 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     snap.lastBarTimeBySymbol[symbol] = Math.max(snap.lastBarTimeBySymbol[symbol] || 0, nowTime);
     wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
     const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos });
+    let wechatMeta = {};
+    if (body?.notifyWechat === true) {
+      const msgParts = [
+        `成交价: ${execPrice}`,
+        `数量: ${qty}`,
+        `SL: ${sl ?? '未设'} | TP: ${tp ?? '未设'}`,
+        pos.note ? `备注: ${pos.note}` : '',
+      ].filter(Boolean);
+      wechatMeta = await trySendPaperWechatNotice(
+        user,
+        {
+          symbol,
+          timeframe: wsCtx.chart.timeframe,
+          title: side === 'long' ? '模拟开仓 · 多单成交' : '模拟开仓 · 空单成交',
+          priceText: String(execPrice),
+          message: msgParts.join(' | '),
+        },
+        helpers
+      );
+    }
+    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos, ...wechatMeta });
     return true;
   }
 
@@ -1237,7 +1513,8 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     const posId = decodeURIComponent(pathname.slice('/api/agent/paper/position/'.length)).trim();
     const body = await readJsonBody(req, 64 * 1024);
     const syncRec = readUserSyncRecord(user.id);
-    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const storage = wsCtx.storage;
     const snap = loadPaperState(storage);
     const idx = snap.positions.findIndex((p) => p.id === posId);
     if (idx < 0) {
@@ -1275,14 +1552,29 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     snap.positions[idx] = pos;
     storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
     const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos });
+    let wechatMeta = {};
+    if (body?.notifyWechat === true) {
+      wechatMeta = await trySendPaperWechatNotice(
+        user,
+        {
+          symbol: sym,
+          timeframe: wsCtx.chart.timeframe,
+          title: body?.breakeven ? '仓位风控 · 已移至保本' : '仓位风控 · 已更新止盈止损',
+          priceText: String(refPrice),
+          message: `${pos.side === 'long' ? '多单' : '空单'} 开仓 ${pos.entryPrice} | 新 SL: ${pos.sl ?? '未设'} | 新 TP: ${pos.tp ?? '未设'}`,
+        },
+        helpers
+      );
+    }
+    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos, ...wechatMeta });
     return true;
   }
 
   if (pathname === '/api/agent/paper/close' && req.method === 'POST') {
     const body = await readJsonBody(req, 64 * 1024);
     const syncRec = readUserSyncRecord(user.id);
-    const storage = syncRec.state.storage || (syncRec.state.storage = {});
+    const wsCtx = getWorkspaceContext(syncRec.state);
+    const storage = wsCtx.storage;
     const snap = loadPaperState(storage);
     const feeRate = Number(snap.config.feeRatePct) || 0;
     const nowTime = Date.now();
@@ -1354,7 +1646,33 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
       snap.positions = remaining;
       storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
       const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-      sendAgentJson(res, 200, { ok: true, revision: committed.revision, closedCount: closed.length, closed });
+      let wechatMeta = {};
+      if (body?.notifyWechat === true) {
+        if (closed.length === 0) {
+          wechatMeta = { wechatNotified: false, wechatError: '无符合条件的持仓可平' };
+        } else {
+          const totalNetPnl = closed.reduce((acc, t) => acc + (Number(t.netPnl) || 0), 0);
+          const pnlText = `${totalNetPnl >= 0 ? '+' : ''}$${totalNetPnl.toFixed(2)}`;
+          wechatMeta = await trySendPaperWechatNotice(
+            user,
+            {
+              symbol: symFilter || closed[0].symbol,
+              timeframe: wsCtx.chart.timeframe,
+              title: '模拟一键全平 · 已实现盈亏',
+              priceText: String(closed[0].exitPrice),
+              message: `平仓笔数: ${closed.length} | 总净盈亏: ${pnlText} | 账户余额: $${snap.balance.toFixed(2)}`,
+            },
+            helpers
+          );
+        }
+      }
+      sendAgentJson(res, 200, {
+        ok: true,
+        revision: committed.revision,
+        closedCount: closed.length,
+        closed,
+        ...wechatMeta,
+      });
       return true;
     }
 
@@ -1383,11 +1701,28 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
     }
     storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
     const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+    let wechatMeta = {};
+    if (body?.notifyWechat === true) {
+      const t = settled.trade;
+      const pnlText = `${t.netPnl >= 0 ? '+' : ''}$${t.netPnl.toFixed(2)}`;
+      wechatMeta = await trySendPaperWechatNotice(
+        user,
+        {
+          symbol: t.symbol,
+          timeframe: wsCtx.chart.timeframe,
+          title: settled.isPartial ? '模拟减仓 · 已实现盈亏' : '模拟平仓 · 已实现盈亏',
+          priceText: String(t.exitPrice),
+          message: `${t.side === 'long' ? '多单' : '空单'} 平仓价: ${t.exitPrice} | 数量: ${t.qty} | 净盈亏: ${pnlText} | 余额: $${snap.balance.toFixed(2)}`,
+        },
+        helpers
+      );
+    }
     sendAgentJson(res, 200, {
       ok: true,
       revision: committed.revision,
       trade: settled.trade,
       remainingPosition: settled.isPartial ? snap.positions[idx] : null,
+      ...wechatMeta,
     });
     return true;
   }
