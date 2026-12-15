@@ -30,6 +30,14 @@ import {
   type SyncStatus,
 } from './chart/cloudSync';
 import { preparePineSource } from './chart/pineCompat';
+import {
+  attachPineInstanceToWorkspace,
+  getPineHandleMeta,
+  hotUpdatePersonalLinkedInstances,
+  markWorkspaceStateDirty,
+  PINE_INSTANCES_CHANGED_EVENT,
+} from './chart/pinePersistence';
+import type { PersonalIndicatorItem } from './chart/personalIndicatorsStore';
 import type { ActiveHistoricalStatus, HistoricalJumpManager } from './chart/historicalJump';
 import { getChartDisplayTimeZone, wallTimeToEpochMs } from './chart/timezoneUtils';
 import {
@@ -59,7 +67,13 @@ import { playAlertChime, pushAlertToast } from './chart/alertNotifications';
 import { usePriceAlertEngine } from './chart/alertStore';
 import { WorkspaceTabStrip, type WorkspaceTab } from './components/WorkspaceTabStrip';
 import { RightRail, type SidePanelId } from './components/RightRail';
-import { SidePanels, type OpenSymbolSearchOpts, type PineRunOutcome, type ScriptIndicatorSummary } from './components/SidePanels';
+import {
+  SidePanels,
+  type OpenSymbolSearchOpts,
+  type PineEditorDraft,
+  type PineRunOutcome,
+  type ScriptIndicatorSummary,
+} from './components/SidePanels';
 import { DomWidget } from './components/DomWidget';
 import { SessionsClock } from './components/SessionsClock';
 import { HistoricalStatusBar } from './components/HistoricalStatusBar';
@@ -223,6 +237,7 @@ export function App() {
   });
   const [currentReplayBar, setCurrentReplayBar] = useState<BrokerReplayBar | null>(() => getLatestChartBar());
   const [scriptIndicators, setScriptIndicators] = useState<ScriptIndicatorSummary[]>([]);
+  const [pineDraft, setPineDraft] = useState<PineEditorDraft | null>(null);
   const [marketInfo, setMarketInfo] = useState<ActiveMarketInfo>({
     symbol: 'BINANCE:BTCUSDT.P',
     timeframe: '5',
@@ -1366,14 +1381,24 @@ export function App() {
     const summaryById = new Map(chart.inspect().indicators.map((x) => [x.id, x.title]));
     const list = chart
       .indicators()
-      .filter((h) => typeof h.source === 'string')
-      .map((h) => ({
-        id: h.id,
-        title: summaryById.get(h.id) || h.title || 'Script',
-        source: h.source!,
-      }));
+      .filter((h) => typeof h.source === 'string' && h.nativeType === undefined)
+      .map((h) => {
+        const meta = getPineHandleMeta(chart, h.id);
+        return {
+          id: h.id,
+          title: summaryById.get(h.id) || meta?.title || h.title || 'Script',
+          source: meta?.rawSource ?? h.source!,
+          personalId: meta?.personalId ?? null,
+        };
+      });
     setScriptIndicators(list);
   }, []);
+
+  useEffect(() => {
+    const onPineChanged = () => refreshScriptIndicators();
+    window.addEventListener(PINE_INSTANCES_CHANGED_EVENT, onPineChanged);
+    return () => window.removeEventListener(PINE_INSTANCES_CHANGED_EVENT, onPineChanged);
+  }, [refreshScriptIndicators]);
 
   const handleMarketChange = useCallback(
     (info: ActiveMarketInfo) => {
@@ -2024,10 +2049,12 @@ export function App() {
 
   const handleRunPineScript = async (
     rawSource: string,
-    targetHandleId?: string
+    targetHandleId?: string,
+    opts?: { personalId?: string; title?: string }
   ): Promise<PineRunOutcome> => {
-    const chart = wsRef.current?.active?.chart;
-    if (!chart) {
+    const ws = wsRef.current;
+    const chart = ws?.active?.chart;
+    if (!ws || !chart) {
       return { ok: false, error: '图表尚未初始化完成，请稍后重试。' };
     }
 
@@ -2037,17 +2064,28 @@ export function App() {
       const existing = chart.indicators().find((h) => h.id === targetHandleId);
       if (existing) {
         const res = await existing.updateCode(compat.code);
-        refreshScriptIndicators();
         if (!res.ok) {
+          refreshScriptIndicators();
           return {
             ok: false,
             error: res.error?.message || '更新脚本失败',
             notes: compat.notes,
           };
         }
+        const resolvedTitle = opts?.title || existing.title;
+        attachPineInstanceToWorkspace(
+          ws,
+          chart,
+          existing,
+          rawSource,
+          compat.code,
+          resolvedTitle,
+          opts?.personalId
+        );
+        refreshScriptIndicators();
         return {
           ok: true,
-          title: existing.title,
+          title: resolvedTitle,
           handleId: existing.id,
           notes: compat.notes,
           stats: '已热更新',
@@ -2056,8 +2094,8 @@ export function App() {
     }
 
     const res = await chart.runIndicator(compat.code, { language: 'pine' });
-    refreshScriptIndicators();
     if (!res.ok || !res.handle) {
+      refreshScriptIndicators();
       return {
         ok: false,
         error: res.error?.message || 'Pine 脚本编译/运行失败',
@@ -2067,6 +2105,18 @@ export function App() {
 
     const scene = chart.inspect();
     const indSummary = scene.indicators.find((x) => x.id === res.handle?.id);
+    const resolvedTitle = opts?.title || indSummary?.title || res.handle.title;
+    attachPineInstanceToWorkspace(
+      ws,
+      chart,
+      res.handle,
+      rawSource,
+      compat.code,
+      resolvedTitle,
+      opts?.personalId
+    );
+    refreshScriptIndicators();
+
     const parts: string[] = [];
     if (indSummary) {
       const seriesCount = Object.values(indSummary.series ?? {}).reduce((sum, n) => sum + n, 0);
@@ -2082,7 +2132,7 @@ export function App() {
 
     return {
       ok: true,
-      title: indSummary?.title || res.handle.title,
+      title: resolvedTitle,
       handleId: res.handle.id,
       notes: compat.notes,
       stats: parts.join(', '),
@@ -2090,12 +2140,22 @@ export function App() {
   };
 
   const handleRemoveIndicator = (id: string) => {
-    const chart = wsRef.current?.active?.chart;
+    const ws = wsRef.current;
+    const chart = ws?.active?.chart;
     if (!chart) return;
     const target = chart.indicators().find((h) => h.id === id);
     target?.remove();
+    markWorkspaceStateDirty(ws);
     refreshScriptIndicators();
   };
+
+  const handleHotUpdatePersonalIndicator = useCallback(async (item: PersonalIndicatorItem) => {
+    const ws = wsRef.current;
+    if (!ws) return { updated: 0, errors: [] };
+    const result = await hotUpdatePersonalLinkedInstances(ws, item);
+    refreshScriptIndicators();
+    return result;
+  }, [refreshScriptIndicators]);
 
   const handleAiCommand = (raw: string): string => {
     const q = raw.toLowerCase();
@@ -2447,6 +2507,28 @@ export function App() {
             onCrosshairPriceChange={(price) => {
               crosshairPriceRef.current = price;
             }}
+            onEditPersonalIndicator={(item) => {
+              setPineDraft({
+                seq: Date.now(),
+                mode: 'edit',
+                personalId: item.id,
+                name: item.name,
+                source: item.source,
+              });
+              refreshScriptIndicators();
+              setActivePanel('pine');
+            }}
+            onNewPersonalIndicator={() => {
+              setPineDraft({
+                seq: Date.now(),
+                mode: 'new',
+                personalId: null,
+                name: '',
+                source: `//@version=5\nindicator("我的自定义指标", overlay=true)\nplot(close, "Close", color=#2962ff)`,
+              });
+              refreshScriptIndicators();
+              setActivePanel('pine');
+            }}
           />
 
           {!isFullscreen && replayOpen && (
@@ -2494,12 +2576,14 @@ export function App() {
               activePrice={marketInfo.lastPrice}
               externalAlertDraft={alertDraft}
               scriptIndicators={scriptIndicators}
+              pineDraft={pineDraft}
               onClose={() => setActivePanel(null)}
               onSelectSymbol={handleSelectSymbol}
               onOpenSymbolSearch={openSymbolSearchModal}
               onApplyPreset={handleApplyPreset}
               onRunPineScript={handleRunPineScript}
               onRemoveIndicator={handleRemoveIndicator}
+              onHotUpdatePersonalIndicator={handleHotUpdatePersonalIndicator}
             />
 
             <RightRail

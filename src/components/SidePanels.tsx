@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Play, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
+import { Check, Folder, Play, Plus, RefreshCw, Save, Search, Trash2, Upload, X } from 'lucide-react';
 import { AlertsPanel, type AlertCreateDraft } from './AlertsPanel';
 import { WatchlistPanel } from './WatchlistPanel';
 import { toFullTvSymbol } from '../chart/tradingViewProvider';
+import {
+  deletePersonalIndicator,
+  extractPineIndicatorTitle,
+  savePersonalIndicator,
+  usePersonalIndicators,
+  type PersonalIndicatorItem,
+} from '../chart/personalIndicatorsStore';
 import {
   getWatchlistGroupPathLabel,
   useWatchlist,
@@ -14,6 +21,15 @@ import type { SidePanelId } from './RightRail';
 export interface ScriptIndicatorSummary {
   id: string;
   title: string;
+  source: string;
+  personalId?: string | null;
+}
+
+export interface PineEditorDraft {
+  seq: number;
+  mode: 'new' | 'edit';
+  personalId?: string | null;
+  name?: string;
   source: string;
 }
 
@@ -42,12 +58,20 @@ interface SidePanelsProps {
   activePrice?: number;
   externalAlertDraft?: AlertCreateDraft | null;
   scriptIndicators: ScriptIndicatorSummary[];
+  pineDraft?: PineEditorDraft | null;
   onClose: () => void;
   onSelectSymbol: (symbol: string) => void;
   onOpenSymbolSearch: (opts?: OpenSymbolSearchOpts) => void;
   onApplyPreset: (preset: 'footprint' | 'vp' | 'candles' | 'layout4' | 'replay') => void;
-  onRunPineScript: (rawSource: string, targetHandleId?: string) => Promise<PineRunOutcome>;
+  onRunPineScript: (
+    rawSource: string,
+    targetHandleId?: string,
+    opts?: { personalId?: string; title?: string }
+  ) => Promise<PineRunOutcome>;
   onRemoveIndicator: (id: string) => void;
+  onHotUpdatePersonalIndicator?: (
+    item: PersonalIndicatorItem
+  ) => Promise<{ updated: number; errors: string[] }>;
 }
 
 interface QuoteSnapshot {
@@ -105,12 +129,14 @@ export function SidePanels({
   activePrice,
   externalAlertDraft,
   scriptIndicators,
+  pineDraft,
   onClose,
   onSelectSymbol,
   onOpenSymbolSearch,
   onApplyPreset,
   onRunPineScript,
   onRemoveIndicator,
+  onHotUpdatePersonalIndicator,
 }: SidePanelsProps) {
   const {
     items,
@@ -137,6 +163,9 @@ export function SidePanels({
   const [activeGroupId, setActiveGroupId] = useState<'all' | 'ungrouped' | string>('all');
   const [alertCreateSeq, setAlertCreateSeq] = useState(0);
   const [pineCode, setPineCode] = useState(SAMPLE_PINE);
+  const [pineName, setPineName] = useState('');
+  const [activePersonalId, setActivePersonalId] = useState<string | null>(null);
+  const [confirmPersonalDelId, setConfirmPersonalDelId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [runningPine, setRunningPine] = useState(false);
   const [pineLog, setPineLog] = useState<ConsoleEntry[]>([
@@ -144,6 +173,26 @@ export function SidePanels({
   ]);
   const [optType, setOptType] = useState<'ALL' | 'C' | 'P'>('ALL');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const personalIndicators = usePersonalIndicators();
+
+  useEffect(() => {
+    if (!pineDraft) return;
+    setPineCode(pineDraft.source);
+    setPineName(pineDraft.name ?? '');
+    setActivePersonalId(pineDraft.personalId ?? null);
+    if (pineDraft.mode === 'edit' && pineDraft.personalId) {
+      const liveMatch = scriptIndicators.find((s) => s.personalId === pineDraft.personalId);
+      setEditingId(liveMatch?.id ?? null);
+      appendLog({
+        kind: 'info',
+        text: `已打开个人指标「${pineDraft.name || extractPineIndicatorTitle(pineDraft.source) || '未命名'}」进行编辑。`,
+      });
+    } else {
+      setEditingId(null);
+      appendLog({ kind: 'info', text: '已切换到新建脚本模式，编写后可点击「保存到个人指标夹」。' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pineDraft?.seq]);
 
   const symbolsCsv = useMemo(() => items.map((w) => w.symbol).join(','), [items]);
 
@@ -262,13 +311,22 @@ export function SidePanels({
     setPineLog((prev) => [...prev.slice(-30), entry]);
   };
 
-  const executePine = async (mode: 'add' | 'update') => {
+  const executePine = async (
+    mode: 'add' | 'update',
+    overrideSource?: string,
+    overrideOpts?: { personalId?: string; title?: string }
+  ) => {
     if (runningPine) return;
     setRunningPine(true);
     const ts = new Date().toLocaleTimeString();
     try {
+      const src = overrideSource ?? pineCode;
       const targetId = mode === 'update' && editingId ? editingId : undefined;
-      const res = await onRunPineScript(pineCode, targetId);
+      const runOpts = overrideOpts ?? {
+        personalId: activePersonalId ?? undefined,
+        title: pineName.trim() || extractPineIndicatorTitle(src) || undefined,
+      };
+      const res = await onRunPineScript(src, targetId, runOpts);
       for (const note of res.notes ?? []) {
         appendLog({ kind: 'info', text: `[${ts}] ${note}` });
       }
@@ -294,12 +352,55 @@ export function SidePanels({
     }
   };
 
+  const handleSaveToPersonalFolder = async () => {
+    const ts = new Date().toLocaleTimeString();
+    try {
+      const saved = savePersonalIndicator({
+        id: activePersonalId,
+        name: pineName.trim() || extractPineIndicatorTitle(pineCode) || undefined,
+        source: pineCode,
+      });
+      setActivePersonalId(saved.id);
+      setPineName(saved.name);
+
+      let hotMsg = '';
+      if (onHotUpdatePersonalIndicator) {
+        const res = await onHotUpdatePersonalIndicator(saved);
+        if (res.updated > 0) {
+          hotMsg = `（已同步更新图表上 ${res.updated} 个实例）`;
+        }
+        for (const err of res.errors) {
+          appendLog({ kind: 'err', text: `[${ts}] ${err}` });
+        }
+      }
+      appendLog({
+        kind: 'ok',
+        text: `[${ts}] 已${activePersonalId ? '保存修改' : '保存到个人指标夹'}「${saved.name}」${hotMsg}`,
+      });
+    } catch (err) {
+      appendLog({
+        kind: 'err',
+        text: `[${ts}] 保存失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
+  const handleNewPersonalDraft = () => {
+    setActivePersonalId(null);
+    setEditingId(null);
+    setPineName('');
+    setPineCode(`//@version=5\nindicator("我的自定义指标", overlay=true)\nplot(close, "Close", color=#2962ff)`);
+    appendLog({ kind: 'info', text: '已重置为新建脚本。' });
+  };
+
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     const text = await file.text();
     setPineCode(text);
+    setActivePersonalId(null);
+    setPineName(extractPineIndicatorTitle(text) || file.name.replace(/\.(pine|txt)$/i, ''));
     setEditingId(null);
     appendLog({ kind: 'info', text: `已导入脚本文件: ${file.name} (${text.split('\n').length} 行)` });
   };
@@ -605,9 +706,10 @@ export function SidePanels({
         {activePanel === 'pine' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, height: '100%' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 <button
                   className="of-btn of-btn-primary"
+                  data-testid="pine-add-to-chart-btn"
                   disabled={runningPine}
                   onClick={() => void executePine('add')}
                 >
@@ -617,6 +719,7 @@ export function SidePanels({
                 {editingId && (
                   <button
                     className="of-btn"
+                    data-testid="pine-update-chart-btn"
                     disabled={runningPine}
                     onClick={() => void executePine('update')}
                     title="热更新当前选中的图表指标"
@@ -625,9 +728,28 @@ export function SidePanels({
                     <span>更新指标</span>
                   </button>
                 )}
+                <button
+                  className="of-btn"
+                  data-testid="pine-save-personal-btn"
+                  disabled={runningPine || !pineCode.trim()}
+                  onClick={() => void handleSaveToPersonalFolder()}
+                  title={activePersonalId ? '保存修改到个人指标夹并同步图表实例' : '将当前脚本保存到个人指标夹'}
+                >
+                  <Save size={12} />
+                  <span>{activePersonalId ? '保存修改' : '保存到个人指标夹'}</span>
+                </button>
               </div>
 
               <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  className="of-btn"
+                  data-testid="pine-new-script-btn"
+                  onClick={handleNewPersonalDraft}
+                  title="新建空白指标脚本"
+                >
+                  <Plus size={12} />
+                  <span>新建</span>
+                </button>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -637,13 +759,38 @@ export function SidePanels({
                 />
                 <button className="of-btn" onClick={() => fileInputRef.current?.click()} title="从本地导入 TradingView 脚本文件">
                   <Upload size={12} />
-                  <span>导入脚本</span>
+                  <span>导入</span>
                 </button>
               </div>
             </div>
 
+            <div className="of-pine-name-row">
+              <input
+                type="text"
+                className="of-input of-pine-name-input"
+                data-testid="pine-name-input"
+                value={pineName}
+                onChange={(e) => setPineName(e.target.value)}
+                placeholder={`指标名称（留空自动取自源码：${extractPineIndicatorTitle(pineCode) || '未命名指标'}）`}
+              />
+              {activePersonalId && (
+                <span className="of-pine-bound-badge" title="当前正在编辑个人指标夹中的脚本">
+                  <span>个人指标</span>
+                  <button
+                    type="button"
+                    className="of-pine-bound-clear"
+                    title="解除关联（另存为新指标）"
+                    onClick={() => setActivePersonalId(null)}
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              )}
+            </div>
+
             {scriptIndicators.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                <span style={{ fontSize: 10, color: 'var(--of-text-muted)' }}>图表运行中:</span>
                 {scriptIndicators.map((ind) => (
                   <div
                     key={ind.id}
@@ -652,6 +799,8 @@ export function SidePanels({
                     onClick={() => {
                       setEditingId(ind.id);
                       setPineCode(ind.source);
+                      setPineName(ind.title);
+                      setActivePersonalId(ind.personalId ?? null);
                     }}
                     title="点击载入脚本源码到编辑器"
                   >
@@ -669,6 +818,89 @@ export function SidePanels({
                 ))}
               </div>
             )}
+
+            <div className="of-pine-folder-box" data-testid="pine-personal-folder-box">
+              <div className="of-pine-folder-head">
+                <span className="of-pine-folder-title">
+                  <Folder size={12} />
+                  <span>个人指标夹 ({personalIndicators.length})</span>
+                </span>
+                <span style={{ fontSize: 10, color: 'var(--of-text-muted)' }}>
+                  顶部「指标」弹窗也可随时管理与添加
+                </span>
+              </div>
+              {personalIndicators.length === 0 ? (
+                <div className="of-pine-folder-empty">
+                  暂无保存的脚本，点击上方「保存到个人指标夹」即可跨设备同步保留。
+                </div>
+              ) : (
+                <div className="of-pine-folder-list">
+                  {personalIndicators.map((item) => {
+                    const isDelConfirm = confirmPersonalDelId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`of-pine-folder-row${activePersonalId === item.id ? ' is-active' : ''}`}
+                        data-testid={`pine-folder-item-${item.id}`}
+                      >
+                        <button
+                          type="button"
+                          className="of-pine-folder-name"
+                          title="点击载入编辑"
+                          onClick={() => {
+                            setActivePersonalId(item.id);
+                            setPineName(item.name);
+                            setPineCode(item.source);
+                            const liveMatch = scriptIndicators.find((s) => s.personalId === item.id);
+                            setEditingId(liveMatch?.id ?? null);
+                          }}
+                        >
+                          {item.name}
+                        </button>
+                        <div className="of-pine-folder-actions">
+                          <button
+                            type="button"
+                            className="of-btn of-btn-xs"
+                            disabled={runningPine}
+                            onClick={() => {
+                              setActivePersonalId(item.id);
+                              setPineName(item.name);
+                              setPineCode(item.source);
+                              void executePine('add', item.source, {
+                                personalId: item.id,
+                                title: item.name,
+                              });
+                            }}
+                            title="直接添加到当前图表"
+                          >
+                            添加
+                          </button>
+                          <button
+                            type="button"
+                            className={`of-btn of-btn-xs${isDelConfirm ? ' of-btn-danger' : ''}`}
+                            onClick={() => {
+                              if (isDelConfirm) {
+                                deletePersonalIndicator(item.id);
+                                setConfirmPersonalDelId(null);
+                                if (activePersonalId === item.id) setActivePersonalId(null);
+                              } else {
+                                setConfirmPersonalDelId(item.id);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (isDelConfirm) setConfirmPersonalDelId(null);
+                            }}
+                            title={isDelConfirm ? '再次点击确认删除' : '删除此个人指标'}
+                          >
+                            {isDelConfirm ? '确认' : '删'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             <textarea
               value={pineCode}

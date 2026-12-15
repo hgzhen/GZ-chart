@@ -11,6 +11,12 @@ import {
   toFullTvSymbol,
   tvPriceBus,
 } from './tradingViewProvider';
+import {
+  ensurePineStatePersistenceRegistered,
+  installPinePersistenceLifecycle,
+} from './pinePersistence';
+import { installIndicatorPickerPersonalFolder } from './indicatorPickerFolder';
+import type { PersonalIndicatorItem } from './personalIndicatorsStore';
 import { registerOrderflowPlugins } from './orderflowPlugins';
 import {
   setPositionLabelSymbol,
@@ -91,6 +97,8 @@ interface VelaHostProps {
   isSymbolSearchOpen?: () => boolean;
   onOpenAlerts?: () => void;
   onCrosshairPriceChange?: (price: number | null) => void;
+  onEditPersonalIndicator?: (item: PersonalIndicatorItem) => void;
+  onNewPersonalIndicator?: () => void;
 }
 
 function inferThemeMode(payload: unknown): 'dark' | 'light' | null {
@@ -142,6 +150,8 @@ export function VelaHost({
   isSymbolSearchOpen,
   onOpenAlerts,
   onCrosshairPriceChange,
+  onEditPersonalIndicator,
+  onNewPersonalIndicator,
 }: VelaHostProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<VelaWorkspace | null>(null);
@@ -186,6 +196,10 @@ export function VelaHost({
   onOpenAlertsRef.current = onOpenAlerts;
   const onCrosshairPriceChangeRef = useRef(onCrosshairPriceChange);
   onCrosshairPriceChangeRef.current = onCrosshairPriceChange;
+  const onEditPersonalIndicatorRef = useRef(onEditPersonalIndicator);
+  onEditPersonalIndicatorRef.current = onEditPersonalIndicator;
+  const onNewPersonalIndicatorRef = useRef(onNewPersonalIndicator);
+  onNewPersonalIndicatorRef.current = onNewPersonalIndicator;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -209,6 +223,7 @@ export function VelaHost({
       },
     });
     registerOrderflowPlugins();
+    ensurePineStatePersistenceRegistered();
     registerRendererDefaults({
       attribution:
         '<img class="gz-chart-brand-logo gz-chart-brand-logo--dark" src="/gz-logo-dark.png" alt="GZchart" draggable="false" />' +
@@ -245,6 +260,7 @@ export function VelaHost({
     window.requestAnimationFrame(removeLegacyVelaLinks);
 
     const disposeCustomTimeframes = wireCustomTimeframeMenu(ws);
+    const disposePinePersistence = installPinePersistenceLifecycle(ws);
 
     const wsAny = ws as unknown as {
       symbolPicker?: {
@@ -298,6 +314,12 @@ export function VelaHost({
     // Fullscreen hotkey: Shift+F exclusively (unbind Alt+Enter and disable Vela's Esc exit)
     wsAny.keymap?.rebind?.('chart.fullscreen', 'shift+f');
     wsAny.onFullscreenEscape = () => {};
+
+    const disposeIndicatorFolder = installIndicatorPickerPersonalFolder(ws, {
+      onEditPersonal: (item) => onEditPersonalIndicatorRef.current?.(item),
+      onNewPersonal: () => onNewPersonalIndicatorRef.current?.(),
+      onNotify: (msg, kind) => wsAny.toastHost?.show?.(msg, kind || 'info'),
+    });
 
     const clearActiveSymbolDrawings = () => {
       const activeCell = ws.active;
@@ -661,6 +683,8 @@ export function VelaHost({
       if (configSaveTimer !== null) window.clearTimeout(configSaveTimer);
       window.removeEventListener('gz:copy-screenshot', onCopyScreenshot);
       window.removeEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
+      disposeIndicatorFolder();
+      disposePinePersistence();
       disposeCustomTimeframes();
       drawingClipboard.dispose();
       disposeDrawingFavBar();

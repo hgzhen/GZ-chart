@@ -60,6 +60,7 @@ const AUTO_SYNC_ENABLED_KEY = 'gzchart-auto-sync-enabled-v1';
 const EXACT_SYNC_KEYS = new Set([
   WORKSPACE_TABS_KEY,
   'gzchart-watchlist-v2',
+  'gzchart-personal-indicators-v1',
   'gzchart-custom-timeframes-v1',
   'gzchart-active-style-v1',
   'gzchart-chart-templates-v1',
@@ -477,6 +478,15 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
     }
   }
 
+  if (storage['gzchart-personal-indicators-v1']) {
+    try {
+      const pi = JSON.parse(storage['gzchart-personal-indicators-v1']) as unknown[];
+      if (Array.isArray(pi) && pi.length > 0) return true;
+    } catch {
+      // ignore
+    }
+  }
+
   for (const [k, val] of Object.entries(storage)) {
     if (!k.startsWith('gzchart-mkt-') || !val) continue;
     try {
@@ -487,12 +497,14 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
           timeframe?: string;
           indicators?: unknown[];
           drawings?: unknown;
+          ext?: Record<string, unknown>;
         }>;
       } | null;
       if (!ws) continue;
       if (ws.layout && ws.layout !== '1') return true;
       if (Array.isArray(ws.charts)) {
         if (ws.charts.length > 1) return true;
+        if (ws.charts.some((c) => Boolean(c?.ext?.['gz-pine-scripts']))) return true;
         const c0 = ws.charts[0];
         if (c0) {
           if (c0.symbol && c0.symbol !== 'BINANCE:BTCUSDT.P') return true;
