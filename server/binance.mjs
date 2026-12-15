@@ -1,10 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BINANCE_CACHE_DIR = path.join(__dirname, '.cache', 'binance');
 
 const REST_BASES = {
   spot: [
@@ -880,13 +874,7 @@ function isRangeFullyCovered(coveredRanges, startMs, endMs, stepMs) {
   return subtractCoveredRanges(startMs, endMs, coveredRanges, stepMs).length === 0;
 }
 
-function klineCacheFilePath(market, apiSymbol, interval) {
-  const safeSym = String(apiSymbol).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeTf = String(interval).replace(/[^a-zA-Z0-9_-]/g, '_');
-  return path.join(BINANCE_CACHE_DIR, `${market}_${safeSym}_${safeTf}.json`);
-}
-
-function loadKlineSeriesCache(market, apiSymbol, interval, stepMs) {
+function loadKlineSeriesCache(market, apiSymbol, interval) {
   const key = `${market}|${apiSymbol}|${interval}`;
   const mem = klineSeriesCache.get(key);
   if (mem) {
@@ -896,26 +884,7 @@ function loadKlineSeriesCache(market, apiSymbol, interval, stepMs) {
     return mem;
   }
 
-  let bars = [];
-  let coveredRanges = [];
-  const filePath = klineCacheFilePath(market, apiSymbol, interval);
-  try {
-    if (fs.existsSync(filePath)) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (Array.isArray(parsed?.bars)) {
-        bars = parsed.bars.filter(
-          (b) => b && Number.isFinite(b.time) && Number.isFinite(b.close)
-        );
-      }
-      if (Array.isArray(parsed?.coveredRanges)) {
-        coveredRanges = mergeCoveredRanges(parsed.coveredRanges, stepMs);
-      }
-    }
-  } catch {
-    // ignore corrupted cache file
-  }
-
-  const entry = { bars, coveredRanges };
+  const entry = { bars: [], coveredRanges: [] };
   if (klineSeriesCache.size >= 16) {
     const oldest = klineSeriesCache.keys().next().value;
     if (oldest !== undefined) klineSeriesCache.delete(oldest);
@@ -925,7 +894,7 @@ function loadKlineSeriesCache(market, apiSymbol, interval, stepMs) {
 }
 
 function saveKlineSeriesCache(market, apiSymbol, interval, stepMs, entry) {
-  const maxBars = 60_000;
+  const maxBars = 15_000;
   if (entry.bars.length > maxBars) {
     entry.bars = entry.bars.slice(-maxBars);
     const minTime = entry.bars[0]?.time ?? 0;
@@ -935,15 +904,6 @@ function saveKlineSeriesCache(market, apiSymbol, interval, stepMs, entry) {
         .filter(([s, e]) => e >= s),
       stepMs
     );
-  }
-  const filePath = klineCacheFilePath(market, apiSymbol, interval);
-  try {
-    fs.mkdirSync(BINANCE_CACHE_DIR, { recursive: true });
-    const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify({ bars: entry.bars, coveredRanges: entry.coveredRanges }));
-    fs.renameSync(tmpPath, filePath);
-  } catch {
-    // ignore disk cache write errors
   }
 }
 
@@ -1212,7 +1172,6 @@ function ensureMarketTickerStream(market) {
 }
 
 const UTC_DAY_MS = 86_400_000;
-const UTC_DAILY_CACHE_FILE = path.join(BINANCE_CACHE_DIR, 'utc_daily_baselines.json');
 const UTC_DAILY_CONCURRENCY = 6;
 const UTC_DAILY_FAIL_BACKOFF_MS = 30_000;
 const UTC_DAILY_NO_TODAY_REFRESH_MS = 60_000;
@@ -1220,64 +1179,9 @@ const UTC_DAILY_NO_TODAY_REFRESH_MS = 60_000;
 const utcDailyCache = new Map(); // `${market}|${apiSymbol}` -> { dayStartMs, prevClose, open, high, low, volume, quoteVolume, hasTodayBar, fetchedAt, wsUpdatedAt }
 const utcDailyInflight = new Map(); // `${market}|${apiSymbol}|${dayStartMs}` -> Promise
 const utcDailyFailBackoff = new Map(); // `${market}|${apiSymbol}` -> retryAfterMs
-let utcDailyLoadedFromDisk = false;
-let utcDailySaveTimer = null;
 
 function utcDayStartMs(now = Date.now()) {
   return Math.floor(now / UTC_DAY_MS) * UTC_DAY_MS;
-}
-
-function loadUtcDailyCacheFromDisk() {
-  if (utcDailyLoadedFromDisk) return;
-  utcDailyLoadedFromDisk = true;
-  try {
-    if (!fs.existsSync(UTC_DAILY_CACHE_FILE)) return;
-    const raw = JSON.parse(fs.readFileSync(UTC_DAILY_CACHE_FILE, 'utf8'));
-    if (!raw || typeof raw !== 'object') return;
-    const minDay = utcDayStartMs() - 2 * UTC_DAY_MS;
-    for (const [k, v] of Object.entries(raw)) {
-      if (
-        v &&
-        Number.isFinite(v.dayStartMs) &&
-        v.dayStartMs >= minDay &&
-        Number.isFinite(v.prevClose) &&
-        v.prevClose > 0
-      ) {
-        utcDailyCache.set(k, v);
-      }
-    }
-  } catch {
-    // ignore corrupt cache file
-  }
-}
-
-function scheduleSaveUtcDailyCache() {
-  if (utcDailySaveTimer) return;
-  utcDailySaveTimer = setTimeout(() => {
-    utcDailySaveTimer = null;
-    try {
-      fs.mkdirSync(BINANCE_CACHE_DIR, { recursive: true });
-      const minDay = utcDayStartMs() - 2 * UTC_DAY_MS;
-      const out = {};
-      for (const [k, v] of utcDailyCache.entries()) {
-        if (
-          v &&
-          Number.isFinite(v.dayStartMs) &&
-          v.dayStartMs >= minDay &&
-          Number.isFinite(v.prevClose) &&
-          v.prevClose > 0
-        ) {
-          out[k] = v;
-        }
-      }
-      const tmpPath = `${UTC_DAILY_CACHE_FILE}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(out));
-      fs.renameSync(tmpPath, UTC_DAILY_CACHE_FILE);
-    } catch {
-      // ignore disk write errors
-    }
-  }, 1_500);
-  utcDailySaveTimer.unref?.();
 }
 
 function isBaselineValidForDay(entry, todayStart, now = Date.now()) {
@@ -1299,7 +1203,6 @@ function needsBaselineRefresh(entry, todayStart, now = Date.now()) {
 }
 
 async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
-  loadUtcDailyCacheFromDisk();
   const key = `${market}|${apiSymbol}`;
   const now = Date.now();
   const existing = utcDailyCache.get(key);
@@ -1397,7 +1300,6 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
 
       utcDailyCache.set(key, nextEntry);
       utcDailyFailBackoff.delete(key);
-      scheduleSaveUtcDailyCache();
       return nextEntry;
     } catch {
       utcDailyFailBackoff.set(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
@@ -1412,7 +1314,6 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
 }
 
 async function ensureUtcDailyBaselines(market, apiSymbols) {
-  loadUtcDailyCacheFromDisk();
   const list = [...new Set((apiSymbols || []).filter(Boolean))];
   if (list.length === 0) return;
 
@@ -1872,7 +1773,6 @@ export async function watchBinanceQuotes(symbols, { onData, onError }) {
     if (!apiSymbol) return;
 
     if (d?.e === 'kline' && d?.k?.i === '1d') {
-      loadUtcDailyCacheFromDisk();
       const k = d.k;
       const barStart = Number(k.t);
       const open = Number(k.o);
@@ -1905,7 +1805,6 @@ export async function watchBinanceQuotes(symbols, { onData, onError }) {
           wsUpdatedAt: now,
         };
         utcDailyCache.set(cacheKey, entry);
-        scheduleSaveUtcDailyCache();
       } else {
         if (entry && entry.dayStartMs === barStart) {
           entry.open = Number.isFinite(open) ? open : entry.open;
@@ -1947,7 +1846,6 @@ export async function watchBinanceQuotes(symbols, { onData, onError }) {
         ...computeUtcQuoteFields(close, entry, now),
       });
     } else if (d?.e === 'aggTrade') {
-      loadUtcDailyCacheFromDisk();
       const lp = Number(d.p);
       if (!Number.isFinite(lp)) return;
       const entry = utcDailyCache.get(`${market}|${apiSymbol}`);
