@@ -30,6 +30,18 @@ import {
   watchCtraderCandle,
   watchCtraderQuotes,
 } from './ctrader.mjs';
+import {
+  getTradingViewCandles,
+  getTradingViewCatalog,
+  getTradingViewCategoryCounts,
+  getTradingViewQuotes,
+  getTradingViewStatus,
+  getTradingViewSymbolInfo,
+  isTradingViewSymbol,
+  searchTradingViewSymbols,
+  watchTradingViewCandle,
+  watchTradingViewQuotes,
+} from './tradingview.mjs';
 import { getSessionUser, handleAuthRoute, hasCsrfHeader } from './auth.mjs';
 import { handleSyncRoute } from './syncStore.mjs';
 import { handleAgentRoute } from './agentApi.mjs';
@@ -193,13 +205,15 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/agent/')) {
       await handleAgentRoute(req, res, pathname, parsed, readJsonBody, {
         fetchLatestPrice: async (sym) => {
-          const quoteMap = isBinanceSymbol(sym)
-            ? await getBinanceQuotes([sym])
-            : getCtraderStatus().configured
-              ? await getCtraderQuotes([sym])
-              : {};
+          const quoteMap = isTradingViewSymbol(sym)
+            ? await getTradingViewQuotes([sym])
+            : isBinanceSymbol(sym)
+              ? await getBinanceQuotes([sym])
+              : getCtraderStatus().configured
+                ? await getCtraderQuotes([sym])
+                : {};
           const q = quoteMap[sym] || Object.values(quoteMap)[0];
-          const p = Number(q?.lastPrice ?? q?.price);
+          const p = Number(q?.lp ?? q?.lastPrice ?? q?.price);
           return Number.isFinite(p) && p > 0 ? p : undefined;
         },
       });
@@ -281,6 +295,7 @@ const server = http.createServer(async (req, res) => {
         primarySource: 'binance',
         binanceRateLimit: getBinanceRateLimitStatus(),
         ctrader: getCtraderStatus(),
+        tradingview: getTradingViewStatus(),
         alerts: getAlertEnginePublicHealth(),
       });
       return;
@@ -345,6 +360,11 @@ function dedupeSymbolItems(items) {
         .trim()
         .toLowerCase();
       const category = (parsed.searchParams.get('category') || 'all').trim().toLowerCase();
+      if (market === 'tradingview' || market === 'tv') {
+        const items = getTradingViewCatalog(category);
+        sendJson(res, 200, { items, source: 'tradingview' });
+        return;
+      }
       if (market === 'ctrader' || market === 'icmarkets') {
         const items = getCtraderStatus().configured
           ? await getCtraderCatalog(category).catch(() => [])
@@ -359,9 +379,10 @@ function dedupeSymbolItems(items) {
         ]);
         const binItems = binRes.status === 'fulfilled' ? binRes.value : [];
         const ctItems = ctRes.status === 'fulfilled' ? ctRes.value : [];
+        const tvItems = getTradingViewCatalog(category);
         sendJson(res, 200, {
-          items: [...binItems, ...ctItems],
-          source: ctItems.length ? 'mixed' : 'binance',
+          items: [...binItems, ...ctItems, ...tvItems],
+          source: 'mixed',
         });
         return;
       }
@@ -386,7 +407,10 @@ function dedupeSymbolItems(items) {
       if (!payload) {
         let items = [];
         let categoryCounts;
-        if (market === 'ctrader' || market === 'icmarkets') {
+        if (market === 'tradingview' || market === 'tv') {
+          items = await searchTradingViewSymbols(q, category, limit);
+          categoryCounts = getTradingViewCategoryCounts();
+        } else if (market === 'ctrader' || market === 'icmarkets') {
           const [itemsRes, countsRes] = await Promise.all([
             ctConfigured ? searchCtraderSymbols(q, category, limit).catch(() => []) : [],
             ctConfigured ? getCtraderCategoryCounts().catch(() => mergeCategoryCounts()) : mergeCategoryCounts(),
@@ -394,25 +418,28 @@ function dedupeSymbolItems(items) {
           items = itemsRes;
           categoryCounts = countsRes;
         } else if (market === 'all') {
+          const tvCounts = getTradingViewCategoryCounts();
           const countsPromise = Promise.allSettled([
             getBinanceCategoryCounts('all'),
             ctConfigured ? getCtraderCategoryCounts() : Promise.resolve(mergeCategoryCounts()),
           ]).then(([bRes, cRes]) =>
             mergeCategoryCounts(
               bRes.status === 'fulfilled' ? bRes.value : null,
-              cRes.status === 'fulfilled' ? cRes.value : null
+              cRes.status === 'fulfilled' ? cRes.value : null,
+              tvCounts
             )
           );
 
           let itemsPromise;
           if (!q && (!category || category === 'all')) {
             itemsPromise = Promise.allSettled([
-              ctConfigured ? searchCtraderSymbols('', 'all', 18) : Promise.resolve([]),
+              ctConfigured ? searchCtraderSymbols('', 'all', 14) : Promise.resolve([]),
+              Promise.resolve(getTradingViewCatalog('index').slice(0, 12)),
               searchBinanceSymbols('', 'um', 'crypto', 16),
-              searchBinanceSymbols('', 'um', 'stock', 14),
+              searchBinanceSymbols('', 'um', 'stock', 12),
               searchBinanceSymbols('', 'um', 'metal', 6),
-              searchBinanceSymbols('', 'spot', 'crypto', 10),
-              searchBinanceSymbols('', 'spot', 'stock', 10),
+              searchBinanceSymbols('', 'spot', 'crypto', 8),
+              searchBinanceSymbols('', 'spot', 'stock', 8),
             ]).then((settled) =>
               dedupeSymbolItems(
                 settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
@@ -422,25 +449,31 @@ function dedupeSymbolItems(items) {
             itemsPromise = Promise.allSettled([
               searchBinanceSymbols(q, 'all', category, limit),
               ctConfigured ? searchCtraderSymbols(q, category, Math.ceil(limit / 2)) : Promise.resolve([]),
-            ]).then(([binRes, ctRes]) => {
+              searchTradingViewSymbols(q, category, Math.ceil(limit / 2)),
+            ]).then(([binRes, ctRes, tvRes]) => {
               const binItems = binRes.status === 'fulfilled' ? binRes.value : [];
               const ctItems = ctRes.status === 'fulfilled' ? ctRes.value : [];
+              const tvItems = tvRes.status === 'fulfilled' ? tvRes.value : [];
               const qUpper = q.toUpperCase();
-              const isExactCt = (it) =>
-                qUpper && (it.ticker.toUpperCase() === qUpper || it.symbol.toUpperCase() === qUpper);
-              const isExactBin = (it) =>
-                qUpper && (it.ticker.toUpperCase() === qUpper || it.apiSymbol?.toUpperCase() === qUpper);
+              const isExact = (it) =>
+                qUpper &&
+                (it.ticker?.toUpperCase() === qUpper ||
+                  it.symbol?.toUpperCase() === qUpper ||
+                  it.apiSymbol?.toUpperCase() === qUpper);
 
               if (!q) {
                 return dedupeSymbolItems([
-                  ...ctItems.slice(0, Math.ceil(limit / 2)),
+                  ...ctItems.slice(0, Math.ceil(limit / 3)),
+                  ...tvItems.slice(0, Math.ceil(limit / 3)),
                   ...binItems,
                 ]).slice(0, limit);
               }
               return dedupeSymbolItems([
-                ...ctItems.filter(isExactCt),
-                ...binItems.filter(isExactBin),
-                ...ctItems.slice(0, 25),
+                ...ctItems.filter(isExact),
+                ...tvItems.filter(isExact),
+                ...binItems.filter(isExact),
+                ...ctItems.slice(0, 20),
+                ...tvItems.slice(0, 25),
                 ...binItems,
               ]).slice(0, limit);
             });
@@ -461,11 +494,13 @@ function dedupeSymbolItems(items) {
         setCached(searchCache, key, payload, 250);
       }
       const source =
-        market === 'ctrader' || market === 'icmarkets'
-          ? 'ctrader'
-          : market === 'all'
-            ? 'mixed'
-            : 'binance';
+        market === 'tradingview' || market === 'tv'
+          ? 'tradingview'
+          : market === 'ctrader' || market === 'icmarkets'
+            ? 'ctrader'
+            : market === 'all'
+              ? 'mixed'
+              : 'binance';
       sendJson(res, 200, {
         items: payload.items,
         categoryCounts: payload.categoryCounts,
@@ -479,6 +514,33 @@ function dedupeSymbolItems(items) {
       const symbol = (parsed.searchParams.get('symbol') || '').trim();
       if (!symbol) {
         sendJson(res, 400, { error: 'Missing symbol' });
+        return;
+      }
+      if (isTradingViewSymbol(symbol)) {
+        const key = `tv|${symbol.toUpperCase()}`;
+        let info = getCached(infoCache, key, 10 * 60_000);
+        if (!info) {
+          info = await getTradingViewSymbolInfo(symbol).catch(() => null);
+          if (info) setCached(infoCache, key, info, 300);
+        }
+        if (!info) {
+          const clean = symbol.toUpperCase().replace(/^TV:/, '');
+          const colonIdx = clean.indexOf(':');
+          const prefix = colonIdx !== -1 ? clean.slice(0, colonIdx) : 'TVC';
+          const ticker = colonIdx !== -1 ? clean.slice(colonIdx + 1) : clean;
+          info = {
+            ticker,
+            tickerid: clean,
+            prefix,
+            description: `${ticker} (TradingView)`,
+            type: 'index',
+            pricescale: 100,
+            minmov: 1,
+            timezone: 'Etc/UTC',
+            session: '24x5',
+          };
+        }
+        sendJson(res, 200, { info, source: 'tradingview' });
         return;
       }
       if (!isBinanceSymbol(symbol)) {
@@ -548,6 +610,22 @@ function dedupeSymbolItems(items) {
       const toSec = toParam != null && Number.isFinite(Number(toParam)) ? Number(toParam) : null;
       const reqCount = countParam != null && Number.isFinite(Number(countParam)) ? Number(countParam) : 1500;
 
+      if (isTradingViewSymbol(symbol)) {
+        const tvRes = await getTradingViewCandles({
+          symbol,
+          timeframe,
+          fromMs: fromSec !== null ? fromSec * 1000 : undefined,
+          toMs: toSec !== null ? toSec * 1000 : undefined,
+          count: reqCount,
+        });
+        sendJson(res, 200, {
+          bars: tvRes.bars,
+          source: 'tradingview',
+          symbol: tvRes.symbol,
+        });
+        return;
+      }
+
       const isCtraderExplicit =
         symbol.toUpperCase().startsWith('ICMARKETS:') || symbol.toUpperCase().startsWith('CTRADER:');
 
@@ -608,17 +686,20 @@ function dedupeSymbolItems(items) {
       const cacheKey = `${utcDayKey}|${getCtraderStatus().configured ? 'ct1' : 'ct0'}|${symbols.join(',')}`;
       let quotes = getCached(quotesCache, cacheKey, 1_500);
       if (!quotes) {
-        const binSyms = symbols.filter((s) => isBinanceSymbol(s));
-        const ctSyms = symbols.filter((s) => !isBinanceSymbol(s));
-        const [binRes, ctRes] = await Promise.allSettled([
+        const tvSyms = symbols.filter((s) => isTradingViewSymbol(s));
+        const binSyms = symbols.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
+        const ctSyms = symbols.filter((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s));
+        const [binRes, ctRes, tvRes] = await Promise.allSettled([
           binSyms.length > 0 ? getBinanceQuotes(binSyms) : Promise.resolve({}),
           ctSyms.length > 0 && getCtraderStatus().configured
             ? getCtraderQuotes(ctSyms)
             : Promise.resolve({}),
+          tvSyms.length > 0 ? getTradingViewQuotes(tvSyms) : Promise.resolve({}),
         ]);
         quotes = {
           ...(binRes.status === 'fulfilled' ? binRes.value : {}),
           ...(ctRes.status === 'fulfilled' ? ctRes.value : {}),
+          ...(tvRes.status === 'fulfilled' ? tvRes.value : {}),
         };
         setCached(quotesCache, cacheKey, quotes, 100);
       }
@@ -671,11 +752,13 @@ const candleRooms = new Map(); // key: `${symbol}|${timeframe}` -> { clients, wa
 const clientState = new WeakMap(); // ws -> { candleKeys: Set<string>, quoteWatcher }
 
 async function ensureCandleWatcher(key, symbol, timeframe) {
-  const isBin = isBinanceSymbol(symbol);
-  if (!isBin && !getCtraderStatus().configured) return;
+  const isTv = isTradingViewSymbol(symbol);
+  const isBin = !isTv && isBinanceSymbol(symbol);
+  if (!isTv && !isBin && !getCtraderStatus().configured) return;
   const room = candleRooms.get(key);
   if (!room || room.watcher || room.starting) return;
   room.starting = true;
+  const srcLabel = isTv ? 'TradingView' : isBin ? 'Binance' : 'cTrader';
   try {
     const handlers = {
       onBar: (bar) => {
@@ -700,19 +783,21 @@ async function ensureCandleWatcher(key, symbol, timeframe) {
         }
       },
       onError: (err) => {
-        console.warn(`[${isBin ? 'Binance' : 'cTrader'} WS] candle watcher error (${key}):`, err?.message || err);
+        console.warn(`[${srcLabel} WS] candle watcher error (${key}):`, err?.message || err);
       },
     };
-    const watcher = isBin
-      ? await watchBinanceCandle(symbol, timeframe, handlers)
-      : await watchCtraderCandle(symbol, timeframe, handlers);
+    const watcher = isTv
+      ? await watchTradingViewCandle(symbol, timeframe, handlers)
+      : isBin
+        ? await watchBinanceCandle(symbol, timeframe, handlers)
+        : await watchCtraderCandle(symbol, timeframe, handlers);
     if (!candleRooms.has(key) || room.clients.size === 0) {
       await watcher.stop().catch(() => {});
     } else {
       room.watcher = watcher;
     }
   } catch (err) {
-    console.warn(`[${isBin ? 'Binance' : 'cTrader'} WS] failed to start candle watcher (${key}):`, err?.message || err);
+    console.warn(`[${srcLabel} WS] failed to start candle watcher (${key}):`, err?.message || err);
   } finally {
     room.starting = false;
   }
@@ -788,9 +873,12 @@ wss.on('connection', (ws) => {
     if (msg.type === 'sub_quote' && Array.isArray(msg.symbols) && msg.symbols.length > 0) {
       await stopQuoteWatcher(ws);
       const allSyms = msg.symbols.map((s) => String(s).trim()).filter(Boolean);
-      const binSyms = allSyms.filter((s) => isBinanceSymbol(s));
-      const ctSyms = allSyms.filter((s) => !isBinanceSymbol(s) && getCtraderStatus().configured);
-      if (binSyms.length === 0 && ctSyms.length === 0) return;
+      const tvSyms = allSyms.filter((s) => isTradingViewSymbol(s));
+      const binSyms = allSyms.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
+      const ctSyms = allSyms.filter(
+        (s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s) && getCtraderStatus().configured
+      );
+      if (binSyms.length === 0 && ctSyms.length === 0 && tvSyms.length === 0) return;
 
       try {
         const handlers = {
@@ -808,6 +896,7 @@ wss.on('connection', (ws) => {
         const subHandles = await Promise.all([
           binSyms.length > 0 ? watchBinanceQuotes(binSyms, handlers) : null,
           ctSyms.length > 0 ? watchCtraderQuotes(ctSyms, handlers) : null,
+          tvSyms.length > 0 ? watchTradingViewQuotes(tvSyms, handlers) : null,
         ]);
         const activeHandles = subHandles.filter(Boolean);
         const combined = {

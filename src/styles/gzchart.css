@@ -3231,6 +3231,10 @@ html[data-of-theme='light'] {
   background: #0284c7;
 }
 
+.tvs-src-logo.tradingview {
+  background: #2962ff;
+}
+
 .tvs-src-logo.futures {
   background: #d97706;
 }

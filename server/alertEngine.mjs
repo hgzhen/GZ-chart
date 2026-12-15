@@ -3,6 +3,7 @@ import path from 'node:path';
 import { computeUid, findUsernameByUid, getDataDir } from './auth.mjs';
 import { isBinanceSymbol, watchBinanceQuotes } from './binance.mjs';
 import { getCtraderStatus, watchCtraderQuotes } from './ctrader.mjs';
+import { isTradingViewSymbol, watchTradingViewQuotes } from './tradingview.mjs';
 import {
   applyServerAlertTriggerToSync,
   listSyncedUserIds,
@@ -313,6 +314,9 @@ let ctWatcher = null;
 let ctWatchedKey = '';
 let ctNeedsRetry = false;
 let ctLastError = null;
+let tvWatcher = null;
+let tvWatchedKey = '';
+let tvNeedsRetry = false;
 
 function loadRuntimeState() {
   const parsed = readJsonSafe(getRuntimeFilePath());
@@ -395,12 +399,16 @@ function extractQuotePrice(quote) {
 async function applySubscriptionReconcile() {
   if (!running) return;
   const allSyms = collectActiveWatchSymbols();
-  const binSyms = allSyms.filter((s) => isBinanceSymbol(s));
+  const tvSyms = allSyms.filter((s) => isTradingViewSymbol(s));
+  const binSyms = allSyms.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
   const ctConfigured = getCtraderStatus().configured;
-  const ctSyms = ctConfigured ? allSyms.filter((s) => !isBinanceSymbol(s)) : [];
+  const ctSyms = ctConfigured
+    ? allSyms.filter((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s))
+    : [];
 
   const nextBinKey = binSyms.join(',');
   const nextCtKey = ctSyms.join(',');
+  const nextTvKey = tvSyms.join(',');
 
   if (nextBinKey !== binWatchedKey) {
     if (binWatcher) {
@@ -478,6 +486,42 @@ async function applySubscriptionReconcile() {
       } catch (err) {
         ctNeedsRetry = true;
         ctLastError = err?.message || 'Failed to subscribe cTrader quotes';
+      }
+    }
+  }
+
+  if (nextTvKey !== tvWatchedKey || (tvSyms.length > 0 && tvNeedsRetry)) {
+    tvNeedsRetry = false;
+    if (tvWatcher) {
+      try {
+        await tvWatcher.stop();
+      } catch {
+        // ignore stop errors
+      }
+      tvWatcher = null;
+      tvWatchedKey = '';
+    }
+    if (tvSyms.length > 0 && running) {
+      try {
+        const handle = await watchTradingViewQuotes(tvSyms, {
+          onData: (sym, quote) => {
+            const price = extractQuotePrice(quote);
+            if (price !== undefined) {
+              evaluatePrice(sym, price);
+            }
+          },
+          onError: () => {
+            tvNeedsRetry = true;
+          },
+        });
+        if (running) {
+          tvWatcher = handle;
+          tvWatchedKey = nextTvKey;
+        } else {
+          await handle.stop().catch(() => {});
+        }
+      } catch {
+        tvNeedsRetry = true;
       }
     }
   }
@@ -900,7 +944,10 @@ export async function startAlertEngine() {
 
   healthTimer = setInterval(() => {
     if (!running) return;
-    if (ctNeedsRetry || (collectActiveWatchSymbols().some((s) => !isBinanceSymbol(s)) && !ctWatcher)) {
+    const allSyms = collectActiveWatchSymbols();
+    const needsCt = allSyms.some((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s));
+    const needsTv = allSyms.some((s) => isTradingViewSymbol(s));
+    if (ctNeedsRetry || tvNeedsRetry || (needsCt && !ctWatcher) || (needsTv && !tvWatcher)) {
       void reconcileSubscriptions();
     }
   }, HEALTH_INTERVAL_MS);
@@ -948,6 +995,11 @@ export async function stopAlertEngine() {
     ctWatcher = null;
     ctWatchedKey = '';
   }
+  if (tvWatcher) {
+    await tvWatcher.stop().catch(() => {});
+    tvWatcher = null;
+    tvWatchedKey = '';
+  }
 }
 
 export function resetAlertEngineForTests() {
@@ -960,4 +1012,5 @@ export function resetAlertEngineForTests() {
   binLastError = null;
   ctLastError = null;
   ctNeedsRetry = false;
+  tvNeedsRetry = false;
 }

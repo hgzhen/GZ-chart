@@ -20,23 +20,53 @@ export const REGISTERED_TV_EXCHANGES = new Set([
   'binance_futures',
   'icmarkets',
   'ctrader',
+  'tv',
+  'sp',
+  'nasdaq',
+  'nyse',
+  'amex',
+  'dj',
+  'tvc',
+  'cboe',
+  'hsi',
+  'hkex',
+  'sse',
+  'szse',
+  'xetr',
+  'ftse',
+  'euronext',
+  'tse',
+  'cme',
+  'cme_mini',
+  'comex',
+  'nymex',
+  'cbot',
+  'cbot_mini',
+  'iceus',
+  'oanda',
+  'fx',
+  'forexcom',
+  'capitalcom',
+  'cryptocap',
 ]);
 
 export function toVelaTvSymbol(exchange: string, symbol: string): string {
   const cleanSym = symbol.trim().toUpperCase();
   if (cleanSym.includes(':')) {
-    const [ex, rest] = cleanSym.split(':', 2);
+    const colonIdx = cleanSym.indexOf(':');
+    const ex = cleanSym.slice(0, colonIdx);
+    const rest = cleanSym.slice(colonIdx + 1);
     if (REGISTERED_TV_EXCHANGES.has(ex.toLowerCase())) {
       return `${ex.toUpperCase()}:${rest}`;
     }
-    return `binance:${rest}`;
+    return `TV:${ex.toUpperCase()}:${rest}`;
   }
   const cleanEx = exchange.trim().toUpperCase();
   if (!cleanEx) return `BINANCE:${cleanSym}`;
   if (REGISTERED_TV_EXCHANGES.has(cleanEx.toLowerCase())) {
     return `${cleanEx}:${cleanSym}`;
   }
-  return `BINANCE:${cleanSym}`;
+  return `TV:${cleanEx}:${cleanSym}`;
 }
 
 export function toFullTvSymbol(symbol: string): string {
@@ -479,9 +509,19 @@ export class TradingViewProvider implements DataProvider {
     ) {
       return [];
     }
-    if (this.exchangePrefix === 'BINANCE' || this.exchangePrefix === 'ICMARKETS') {
-      const market = this.exchangePrefix === 'ICMARKETS' ? 'ctrader' : 'binance';
-      const defaultPrefix = market === 'ctrader' ? 'ICMARKETS' : 'BINANCE';
+    if (
+      this.exchangePrefix === 'BINANCE' ||
+      this.exchangePrefix === 'ICMARKETS' ||
+      this.exchangePrefix === 'TV'
+    ) {
+      const market =
+        this.exchangePrefix === 'ICMARKETS'
+          ? 'ctrader'
+          : this.exchangePrefix === 'TV'
+            ? 'tradingview'
+            : 'binance';
+      const defaultPrefix =
+        market === 'ctrader' ? 'ICMARKETS' : market === 'tradingview' ? 'TVC' : 'BINANCE';
       const cached = liveCatalogCache.get(market);
       if (cached && Date.now() - cached.at < 5 * 60_000) {
         return cached.items;
@@ -940,11 +980,21 @@ const CATALOGS: Record<string, SymbolDescriptor[]> = {
     { ticker: 'XAGUSD', description: 'Silver vs US Dollar (IC Markets · cTrader)', type: 'commodity', prefix: 'ICMARKETS' },
   ],
   ctrader: [],
+  tv: [
+    { ticker: 'SPX', description: 'S&P 500 Index (标普500指数)', type: 'index', prefix: 'SP' },
+    { ticker: 'NDX', description: 'Nasdaq 100 Index (纳斯达克100指数)', type: 'index', prefix: 'NASDAQ' },
+    { ticker: 'DJI', description: 'Dow Jones Industrial Average (道琼斯工业指数)', type: 'index', prefix: 'DJ' },
+    { ticker: 'DXY', description: 'US Dollar Index (美元指数)', type: 'index', prefix: 'TVC' },
+    { ticker: 'VIX', description: 'CBOE Volatility Index (恐慌指数 VIX)', type: 'index', prefix: 'TVC' },
+    { ticker: 'HSI', description: 'Hang Seng Index (香港恒生指数)', type: 'index', prefix: 'HSI' },
+    { ticker: 'NI225', description: 'Nikkei 225 Index (日经225指数)', type: 'index', prefix: 'TVC' },
+    { ticker: 'DAX', description: 'Germany DAX 40 Index (德国DAX指数)', type: 'index', prefix: 'XETR' },
+  ],
 };
 
 export function createTradingViewProviders(): Record<string, () => DataProvider> {
   const providers: Record<string, () => DataProvider> = {};
-  const ordered = ['binance', 'binance_futures', 'binance_spot', 'icmarkets', 'ctrader'];
+  const ordered = [...REGISTERED_TV_EXCHANGES];
   for (const name of ordered) {
     providers[name] = () => new TradingViewProvider(name.toUpperCase(), CATALOGS[name] ?? []);
   }

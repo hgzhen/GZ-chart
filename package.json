@@ -13,6 +13,7 @@
   "dependencies": {
     "@luxalgo/vela": "^0.11.3",
     "@luxalgo/vela-pinets": "^0.3.6",
+    "@mathieuc/tradingview": "^4.1.3",
     "lucide-react": "^0.511.0",
     "pinets": "^0.13.1",
     "react": "^19.1.0",

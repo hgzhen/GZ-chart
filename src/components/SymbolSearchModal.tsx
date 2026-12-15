@@ -72,6 +72,14 @@ function getSourceMeta(hit: SearchSymbolHit): { label: string; short: string; to
   if (hit.market === 'ctrader' || hit.exchange === 'ICMARKETS' || hit.prefix === 'ICMARKETS') {
     return { label: 'IC Markets', short: 'IC', tone: 'ctrader' };
   }
+  const ex = (hit.exchange || hit.prefix || '').toUpperCase();
+  if (
+    hit.market === 'tradingview' ||
+    hit.source === 'tradingview' ||
+    (ex && !ex.startsWith('BINANCE'))
+  ) {
+    return { label: `${ex || 'TradingView'} · TV`, short: 'TV', tone: 'tradingview' };
+  }
   if (hit.market === 'um') {
     return { label: 'Binance 合约', short: 'BN', tone: 'futures' };
   }
@@ -95,7 +103,13 @@ function getSymbolAvatarStyle(hit: SearchSymbolHit): { bg: string; label: string
   else if (ticker.startsWith('ETH')) short = 'Ξ';
   else if (ticker.startsWith('USTEC') || ticker.startsWith('NAS')) short = 'ND';
   else if (ticker.startsWith('US500') || ticker.startsWith('SPX')) short = 'SP';
-  else if (ticker.startsWith('US30')) short = '30';
+  else if (ticker.startsWith('US30') || ticker === 'DJI') short = '30';
+  else if (ticker === 'DXY') short = 'DX';
+  else if (ticker === 'VIX') short = 'VX';
+  else if (ticker === 'NDX' || ticker === 'IXIC') short = 'NQ';
+  else if (ticker === 'HSI' || ticker === 'HSTECH') short = 'HK';
+  else if (ticker === 'NI225') short = 'JP';
+  else if (ticker === 'DAX') short = 'DE';
   else if (hit.category === 'forex' && ticker.length >= 6) short = ticker.slice(0, 3);
 
   const palette: Record<MarketCategory, string> = {
@@ -119,11 +133,13 @@ function watchlistItemToSearchHit(item: WatchlistItem): SearchSymbolHit {
   const market: SearchSymbolHit['market'] =
     item.marketKind === 'ctrader'
       ? 'ctrader'
-      : item.marketKind === 'spot'
-        ? 'spot'
-        : ticker.includes('_PERP')
-          ? 'cm'
-          : 'um';
+      : item.marketKind === 'tradingview'
+        ? 'tradingview'
+        : item.marketKind === 'spot'
+          ? 'spot'
+          : ticker.includes('_PERP')
+            ? 'cm'
+            : 'um';
 
   return {
     symbol: full,
@@ -142,6 +158,14 @@ function hitMatchesSource(hit: SearchSymbolHit, source: MarketSourceFilter): boo
   if (source === 'all') return true;
   if (source === 'ctrader') {
     return hit.market === 'ctrader' || hit.exchange === 'ICMARKETS' || hit.prefix === 'ICMARKETS';
+  }
+  if (source === 'tradingview') {
+    const ex = (hit.exchange || hit.prefix || '').toUpperCase();
+    return (
+      hit.market === 'tradingview' ||
+      hit.source === 'tradingview' ||
+      (Boolean(ex) && ex !== 'ICMARKETS' && ex !== 'CTRADER' && !ex.startsWith('BINANCE'))
+    );
   }
   if (source === 'futures') {
     return hit.market === 'um' || hit.market === 'cm';

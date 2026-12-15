@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { toFullTvSymbol, toVelaTvSymbol } from './tradingViewProvider';
 import { notifySyncedStorageChange } from './cloudSync';
 
-export type MarketSourceFilter = 'all' | 'futures' | 'spot' | 'ctrader';
+export type MarketSourceFilter = 'all' | 'futures' | 'spot' | 'ctrader' | 'tradingview';
 export type MarketCategory =
   | 'crypto'
   | 'stock'
@@ -26,7 +26,7 @@ export interface WatchlistItem {
   symbol: string;
   display: string;
   venue: string;
-  marketKind: 'futures' | 'spot' | 'ctrader';
+  marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview';
   category: MarketCategory;
   categoryLabel: string;
   groupId?: string | null;
@@ -45,7 +45,7 @@ export interface SearchSymbolHit {
   exchange: string;
   prefix?: string;
   source?: string;
-  market?: 'um' | 'cm' | 'spot' | 'ctrader';
+  market?: 'um' | 'cm' | 'spot' | 'ctrader' | 'tradingview';
   category?: MarketCategory;
   categoryLabel?: string;
   brokerAssetClass?: string | null;
@@ -58,6 +58,7 @@ export const SOURCE_TABS: Array<{ id: MarketSourceFilter; label: string }> = [
   { id: 'futures', label: 'Binance 合约' },
   { id: 'spot', label: 'Binance 现货' },
   { id: 'ctrader', label: 'IC Markets' },
+  { id: 'tradingview', label: 'TradingView' },
 ];
 
 export const CATEGORY_TABS_BY_SOURCE: Record<
@@ -98,6 +99,16 @@ export const CATEGORY_TABS_BY_SOURCE: Record<
     { id: 'crypto', label: '加密货币' },
     { id: 'stock', label: '股票' },
   ],
+  tradingview: [
+    { id: 'all', label: '全部分类' },
+    { id: 'index', label: '股指' },
+    { id: 'tradfi', label: 'ETF/债券/宏观' },
+    { id: 'stock', label: '股票' },
+    { id: 'forex', label: '外汇' },
+    { id: 'metal', label: '贵金属' },
+    { id: 'commodity', label: '原油/大宗' },
+    { id: 'crypto', label: '加密货币/市值' },
+  ],
 };
 
 export const DEFAULT_WATCHLIST: WatchlistItem[] = [];
@@ -125,11 +136,26 @@ const CATEGORY_LABELS: Record<MarketCategory, string> = {
 
 function inferCategoryFromMeta(
   ticker: string,
-  marketKind: 'futures' | 'spot' | 'ctrader',
+  marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview',
   type?: string
 ): { category: MarketCategory; categoryLabel: string } {
   const s = ticker.toUpperCase();
   const t = (type || '').toLowerCase();
+
+  if (marketKind === 'tradingview') {
+    if (t === 'index' || t === 'economic' || /SPX|NDX|IXIC|DJI|RUT|VIX|DXY|HSI|HSTECH|NI225|DAX|UKX|PX1|KOSPI|ES1!|NQ1!|YM1!|000001|399001|000300/.test(s)) {
+      return { category: 'index', categoryLabel: '股指' };
+    }
+    if (t === 'bond' || t === 'fund' || t === 'etf' || /US10Y|US02Y|US30Y|SPY|QQQ/.test(s)) {
+      return { category: 'tradfi', categoryLabel: 'ETF/传统金融' };
+    }
+    if (t === 'forex') return { category: 'forex', categoryLabel: '外汇' };
+    if (/GOLD|SILVER|XAU|XAG|XPT|XPD/.test(s)) return { category: 'metal', categoryLabel: '贵金属' };
+    if (t === 'commodity' || /OIL|NGAS|WTI|BRENT|COPPER/.test(s)) return { category: 'commodity', categoryLabel: '原油/大宗' };
+    if (t === 'stock' || t === 'dr') return { category: 'stock', categoryLabel: '股票' };
+    if (t === 'crypto' || /TOTAL|BTC|ETH/.test(s)) return { category: 'crypto', categoryLabel: '加密货币' };
+    return { category: 'index', categoryLabel: '股指' };
+  }
 
   if (marketKind === 'ctrader') {
     if (t === 'index' || /USTEC|NAS100|US100|US30|US500|SPX|GER40|DE40|TECDE|MIDDE|UK100|JP225|CHINAH|NETH25|SWI20|CA60/.test(s)) {
@@ -181,19 +207,30 @@ export function symbolStringToWatchlistItem(rawSymbol: string): WatchlistItem {
   const ticker = colonIdx !== -1 ? fullSym.slice(colonIdx + 1) : fullSym;
 
   const isCtrader = prefix === 'ICMARKETS' || prefix === 'CTRADER';
-  const isCm = !isCtrader && (ticker.includes('_PERP') || /USD_\d{6}$/.test(ticker));
-  const isUm = !isCtrader && !isCm && (ticker.endsWith('.P') || ticker.endsWith('.PERP') || prefix === 'BINANCE_FUTURES');
-  const marketKind: 'futures' | 'spot' | 'ctrader' = isCtrader ? 'ctrader' : isUm || isCm ? 'futures' : 'spot';
+  const isBinance =
+    prefix === 'BINANCE' || prefix === 'BINANCE_SPOT' || prefix === 'BINANCE_FUTURES';
+  const isTv = !isCtrader && !isBinance;
+  const isCm = !isCtrader && !isTv && (ticker.includes('_PERP') || /USD_\d{6}$/.test(ticker));
+  const isUm = !isCtrader && !isTv && !isCm && (ticker.endsWith('.P') || ticker.endsWith('.PERP') || prefix === 'BINANCE_FUTURES');
+  const marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview' = isCtrader
+    ? 'ctrader'
+    : isTv
+      ? 'tradingview'
+      : isUm || isCm
+        ? 'futures'
+        : 'spot';
 
   const venue = isCtrader
     ? 'IC Markets · cTrader'
-    : isCm
-      ? '合约 · 币本位'
-      : isUm
-        ? '合约 · USD-M'
-        : '现货 · Spot';
+    : isTv
+      ? `${prefix || 'TV'} · TradingView`
+      : isCm
+        ? '合约 · 币本位'
+        : isUm
+          ? '合约 · USD-M'
+          : '现货 · Spot';
 
-  const canonical = isCtrader ? `ICMARKETS:${ticker}` : toVelaTvSymbol(prefix, ticker);
+  const canonical = isCtrader ? `ICMARKETS:${ticker}` : isTv ? fullSym : toVelaTvSymbol(prefix, ticker);
   const existing = DEFAULT_WATCHLIST.find((d) => d.symbol === canonical);
   if (existing) return { ...existing };
 
@@ -218,20 +255,32 @@ export function searchHitToWatchlistItem(hit: SearchSymbolHit): WatchlistItem {
     hit.exchange === 'ICMARKETS' ||
     canonical.startsWith('ICMARKETS:') ||
     canonical.startsWith('CTRADER:');
+  const isTv =
+    !isCtrader &&
+    (hit.market === 'tradingview' ||
+      hit.source === 'tradingview' ||
+      (canonical.includes(':') &&
+        !canonical.startsWith('BINANCE:') &&
+        !canonical.startsWith('BINANCE_SPOT:') &&
+        !canonical.startsWith('BINANCE_FUTURES:')));
 
-  const marketKind: 'futures' | 'spot' | 'ctrader' = isCtrader
+  const marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview' = isCtrader
     ? 'ctrader'
-    : hit.market === 'um' || hit.market === 'cm' || display.endsWith('.P') || display.includes('_PERP')
-      ? 'futures'
-      : 'spot';
+    : isTv
+      ? 'tradingview'
+      : hit.market === 'um' || hit.market === 'cm' || display.endsWith('.P') || display.includes('_PERP')
+        ? 'futures'
+        : 'spot';
 
   const venue = isCtrader
     ? 'IC Markets · cTrader'
-    : hit.market === 'cm' || display.includes('_PERP')
-      ? '合约 · 币本位'
-      : marketKind === 'futures'
-        ? '合约 · USD-M'
-        : '现货 · Spot';
+    : isTv
+      ? `${hit.exchange || canonical.split(':', 2)[0] || 'TV'} · TradingView`
+      : hit.market === 'cm' || display.includes('_PERP')
+        ? '合约 · 币本位'
+        : marketKind === 'futures'
+          ? '合约 · USD-M'
+          : '现货 · Spot';
 
   const inferred = inferCategoryFromMeta(display, marketKind, hit.type);
   const category = hit.category || inferred.category;
@@ -265,7 +314,10 @@ function normalizeStoredItem(raw: unknown, validGroupIds?: Set<string>): Watchli
     display: typeof obj.display === 'string' && obj.display ? obj.display : base.display,
     venue: typeof obj.venue === 'string' && obj.venue ? obj.venue : base.venue,
     marketKind:
-      obj.marketKind === 'futures' || obj.marketKind === 'spot' || obj.marketKind === 'ctrader'
+      obj.marketKind === 'futures' ||
+      obj.marketKind === 'spot' ||
+      obj.marketKind === 'ctrader' ||
+      obj.marketKind === 'tradingview'
         ? obj.marketKind
         : base.marketKind,
     category,
