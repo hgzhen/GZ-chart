@@ -1,6 +1,6 @@
 [package]
 name = "gzchart-desktop"
-version = "1.0.0"
+version = "1.0.1"
 description = "GZchart Windows Desktop Client"
 authors = ["GZchart"]
 edition = "2021"

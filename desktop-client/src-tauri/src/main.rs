@@ -24,11 +24,30 @@ const MENU_OPEN_CONFIG_DIR: &str = "tray_open_config_dir";
 const MENU_QUIT: &str = "tray_quit";
 
 const WEBVIEW2_BACKGROUND_ARGS: &str = "--autoplay-policy=no-user-gesture-required \
---disable-background-timer-throttling \
---disable-renderer-backgrounding \
---disable-backgrounding-occluded-windows";
+--disable-background-timer-throttling";
 
 static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
+static RENDER_PAUSED: AtomicBool = AtomicBool::new(false);
+
+fn set_webview_render_paused(window: &WebviewWindow, paused: bool) {
+    let prev = RENDER_PAUSED.swap(paused, Ordering::AcqRel);
+    if prev == paused {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.with_webview(move |platform_webview| unsafe {
+            let _ = platform_webview.controller().SetIsVisible(!paused);
+        });
+    }
+
+    if !paused {
+        let _ = window.eval(
+            "requestAnimationFrame(function(){ window.dispatchEvent(new Event('resize')); });",
+        );
+    }
+}
 
 fn window_state_flags() -> StateFlags {
     StateFlags::all() - StateFlags::VISIBLE - StateFlags::DECORATIONS
@@ -69,6 +88,7 @@ fn show_and_focus_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
+        set_webview_render_paused(&window, false);
         let _ = window.set_focus();
     }
 }
@@ -78,10 +98,12 @@ fn toggle_main_visibility(app: &AppHandle) {
         let visible = window.is_visible().unwrap_or(true);
         let minimized = window.is_minimized().unwrap_or(false);
         if visible && !minimized {
+            set_webview_render_paused(&window, true);
             let _ = window.hide();
         } else {
             let _ = window.unminimize();
             let _ = window.show();
+            set_webview_render_paused(&window, false);
             let _ = window.set_focus();
         }
     }
@@ -246,6 +268,7 @@ fn configure_windows_webview2(
                             let _ = win_action.start_dragging();
                         }
                         titlebar::TitlebarAction::Minimize => {
+                            set_webview_render_paused(&win_action, true);
                             let _ = win_action.minimize();
                         }
                         titlebar::TitlebarAction::ToggleMaximize => {
@@ -445,7 +468,7 @@ fn main() {
             导致系统阻止访问 %LOCALAPPDATA% 并引发 WebView2 闪退。\n\n\
             解决方法：\n\
             1. 将 gzchart-desktop.exe 复制到工作区外的普通目录（如 D:\\Apps\\GZchart\\）后运行；\n\
-            2. 或运行安装包 GZchart_1.0.0_x64-setup.exe 安装后再启动。",
+            2. 或运行安装包 GZchart_1.0.1_x64-setup.exe 安装后再启动。",
             user_data_dir.display()
         );
         append_startup_log(&msg);
@@ -506,11 +529,24 @@ fn main() {
                 WindowEvent::CloseRequested { api, .. } => {
                     if close_to_tray {
                         api.prevent_close();
+                        set_webview_render_paused(&win_for_events, true);
                         let _ = win_for_events.hide();
                     }
                 }
-                WindowEvent::Resized(_) if custom_titlebar => {
-                    sync_titlebar_state(&win_for_events);
+                WindowEvent::Resized(_) => {
+                    let minimized = win_for_events.is_minimized().unwrap_or(false);
+                    let visible = win_for_events.is_visible().unwrap_or(true);
+                    set_webview_render_paused(&win_for_events, minimized || !visible);
+                    if custom_titlebar && !minimized && visible {
+                        sync_titlebar_state(&win_for_events);
+                    }
+                }
+                WindowEvent::Focused(true) => {
+                    let minimized = win_for_events.is_minimized().unwrap_or(false);
+                    let visible = win_for_events.is_visible().unwrap_or(true);
+                    if visible && !minimized {
+                        set_webview_render_paused(&win_for_events, false);
+                    }
                 }
                 _ => {}
             });
@@ -534,5 +570,18 @@ fn main() {
         append_startup_log(&msg);
         show_error_dialog("GZchart 运行失败", &msg);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WEBVIEW2_BACKGROUND_ARGS;
+
+    #[test]
+    fn background_args_preserve_alerts_without_blocking_gpu_sleep() {
+        assert!(WEBVIEW2_BACKGROUND_ARGS.contains("--autoplay-policy=no-user-gesture-required"));
+        assert!(WEBVIEW2_BACKGROUND_ARGS.contains("--disable-background-timer-throttling"));
+        assert!(!WEBVIEW2_BACKGROUND_ARGS.contains("--disable-renderer-backgrounding"));
+        assert!(!WEBVIEW2_BACKGROUND_ARGS.contains("--disable-backgrounding-occluded-windows"));
     }
 }
