@@ -609,6 +609,22 @@ export function VelaHost({
     });
     bind('cell:priceStyle', syncActiveInfo);
     bind('state:changed', syncActiveInfo);
+    const syncBackgroundRenderSuspend = () => {
+      const docHidden = typeof document !== 'undefined' && document.hidden;
+      const maxId = ws.maximizedCell;
+      const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+      for (const cell of cells) {
+        const hiddenByMaximize = maxId !== null && cell.id !== maxId;
+        try {
+          cell.chart.renderer.setSuspended?.(docHidden || hiddenByMaximize);
+        } catch {
+          // ignore if cell is mid-destroy
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', syncBackgroundRenderSuspend);
+    bind('cell:created', syncBackgroundRenderSuspend);
+    syncBackgroundRenderSuspend();
     bind('fullscreen:changed', (payload) => {
       onFullscreenChangeRef.current(Boolean(payload?.on));
     });
@@ -683,6 +699,7 @@ export function VelaHost({
       if (configSaveTimer !== null) window.clearTimeout(configSaveTimer);
       window.removeEventListener('gz:copy-screenshot', onCopyScreenshot);
       window.removeEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
+      document.removeEventListener('visibilitychange', syncBackgroundRenderSuspend);
       disposeIndicatorFolder();
       disposePinePersistence();
       disposeCustomTimeframes();
