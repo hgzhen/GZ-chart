@@ -1,5 +1,23 @@
+import { resolveTheme } from '@luxalgo/vela';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import {
+  buildFieldControl,
+  createColorField,
+  disposeWithin,
+  fieldRow,
+  fieldSection,
+} from '@luxalgo/vela/ui';
 import { CLOUD_SYNC_APPLIED_EVENT, notifySyncedStorageChange } from './cloudSync';
+
+const ZH_COLOR_PICKER_I18N = {
+  locale: 'zh-Hans',
+  t(message: { id: string; defaultMessage: string } | string): string {
+    if (typeof message === 'string') return message;
+    if (message.id === 'ui.colorPicker.opacity') return '不透明度';
+    if (message.id === 'ui.colorPicker.opacityPercent') return '不透明度（%）';
+    return message.defaultMessage;
+  },
+};
 
 export const PRICE_LINE_SETTINGS_KEY = 'gzchart-price-line-settings-v1';
 
@@ -22,33 +40,32 @@ export const DEFAULT_PRICE_LINE_SETTINGS: PriceLineSettings = {
   applyToLabel: true,
 };
 
-const QUICK_SWATCHES = [
-  { color: '#2962ff', label: '蓝 (#2962ff)' },
-  { color: '#f59e0b', label: '琥珀黄 (#f59e0b)' },
-  { color: '#f23645', label: '红 (#f23645)' },
-  { color: '#089981', label: '绿 (#089981)' },
-  { color: '#ffffff', label: '白 (#ffffff)' },
-  { color: '#111827', label: '黑 (#111827)' },
-];
-
-const WIDTH_CHOICES = [1, 1.5, 2, 3];
-
 const STYLE_CHOICES: Array<{ value: PriceLineStyle; label: string }> = [
   { value: 'dotted', label: '点线' },
   { value: 'dashed', label: '虚线' },
   { value: 'solid', label: '实线' },
 ];
 
-const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const RGB_COLOR_RE =
+  /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i;
 
 function normalizeColor(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
-  if (!HEX_COLOR_RE.test(trimmed)) return fallback;
-  if (trimmed.length === 4) {
-    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`.toLowerCase();
+  if (HEX_COLOR_RE.test(trimmed)) {
+    if (trimmed.length === 4) {
+      return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`.toLowerCase();
+    }
+    if (trimmed.length === 5) {
+      return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}${trimmed[4]}${trimmed[4]}`.toLowerCase();
+    }
+    return trimmed.toLowerCase();
   }
-  return trimmed.toLowerCase();
+  if (RGB_COLOR_RE.test(trimmed)) {
+    return trimmed.toLowerCase().replace(/\s+/g, ' ');
+  }
+  return fallback;
 }
 
 function normalizeSettings(raw: unknown): PriceLineSettings {
@@ -141,11 +158,16 @@ export function subscribePriceLineSettings(cb: (next: PriceLineSettings) => void
   };
 }
 
+interface ChromeCoords {
+  priceToY: (p: number, scale: unknown, bounds: unknown) => number;
+  visibleLogicalRange?: () => { from: number; to?: number };
+}
+
 interface ChromeRuntime {
   __gzOrigDrawPriceLine?: (
     ctx: CanvasRenderingContext2D,
     scene: Record<string, any>,
-    coords: { priceToY: (p: number, scale: unknown, bounds: unknown) => number },
+    coords: ChromeCoords,
     theme: Record<string, any>,
     dataW: number,
     pricePane: { collapsed?: boolean; bounds: { top: number; height: number }; scale: unknown } | null
@@ -153,7 +175,7 @@ interface ChromeRuntime {
   drawPriceLineAndCountdown?: (
     ctx: CanvasRenderingContext2D,
     scene: Record<string, any>,
-    coords: { priceToY: (p: number, scale: unknown, bounds: unknown) => number },
+    coords: ChromeCoords,
     theme: Record<string, any>,
     dataW: number,
     pricePane: { collapsed?: boolean; bounds: { top: number; height: number }; scale: unknown } | null
@@ -175,12 +197,71 @@ function buildColoredStyleClone(style: Record<string, any>, color: string): Reco
     baseline: { ...(style.baseline || {}), topLineColor: color, bottomLineColor: color },
     candle: {
       ...(style.candle || {}),
+      upColor: color,
+      downColor: color,
       borderUpColor: color,
       borderDownColor: color,
       wickUpColor: color,
       wickDownColor: color,
     },
   };
+}
+
+function resolveNativePriceLineColor(
+  scene: Record<string, any>,
+  coords: ChromeCoords,
+  theme: Record<string, any>,
+  last: Record<string, any>
+): string {
+  const st = scene?.style || {};
+  const upFallback = theme?.upColor ?? '#089981';
+  const downFallback = theme?.downColor ?? '#f23645';
+  switch (scene?.priceStyle) {
+    case 'bars':
+      return Number(last.close) >= Number(last.open)
+        ? st.bars?.upColor ?? upFallback
+        : st.bars?.downColor ?? downFallback;
+    case 'line':
+    case 'linemarkers':
+    case 'stepline':
+      return st.line?.color ?? upFallback;
+    case 'columns': {
+      const bars = Array.isArray(scene?.bars) ? scene.bars : [];
+      const prev = bars.length >= 2 ? bars[bars.length - 2] : null;
+      const up = prev
+        ? Number(last.close) >= Number(prev.close)
+        : Number(last.close) >= Number(last.open);
+      return up ? st.columns?.upColor ?? upFallback : st.columns?.downColor ?? downFallback;
+    }
+    case 'area':
+      return st.area?.lineColor ?? upFallback;
+    case 'baseline': {
+      const bars = Array.isArray(scene?.bars) ? scene.bars : [];
+      const fromIdx = Math.max(0, Math.floor(coords.visibleLogicalRange?.().from ?? 0));
+      const baseline = scene?.baselineValue ?? bars[fromIdx]?.close ?? 0;
+      return Number(last.close) >= Number(baseline)
+        ? st.baseline?.topLineColor ?? upFallback
+        : st.baseline?.bottomLineColor ?? downFallback;
+    }
+    default: {
+      const c = st.candle || {};
+      const ov = scene?.candleOverride;
+      const up = Number(last.close) >= Number(last.open);
+      const bodyVisible = ov?.bodyVisible ?? c.bodyVisible ?? true;
+      const borderVisible = ov?.borderVisible ?? c.borderVisible ?? true;
+      const body = up
+        ? ov?.upColor ?? c.upColor ?? upFallback
+        : ov?.downColor ?? c.downColor ?? downFallback;
+      if (!bodyVisible && borderVisible) {
+        return (
+          (up
+            ? ov?.borderUpColor ?? c.borderUpColor
+            : ov?.borderDownColor ?? c.borderDownColor) ?? body
+        );
+      }
+      return body;
+    }
+  }
 }
 
 function applyDash(ctx: CanvasRenderingContext2D, style: PriceLineStyle): void {
@@ -202,7 +283,8 @@ export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
   const patchedChromes = new Set<ChromeRuntime>();
 
   const patchCell = (cell: { chart?: unknown }) => {
-    const port = (cell.chart as { rendererPort?: RendererPortRuntime } | undefined)?.rendererPort;
+    const port = (cell.chart as unknown as { rendererPort?: RendererPortRuntime } | undefined)
+      ?.rendererPort;
     const chrome = port?.chrome;
     if (!chrome || typeof chrome.drawPriceLineAndCountdown !== 'function') return;
     if (chrome.__gzOrigDrawPriceLine) {
@@ -223,7 +305,7 @@ export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
       pricePane
     ) {
       const cfg = getPriceLineSettings();
-      if (cfg.mode !== 'custom') {
+      if (cfg.mode === 'follow_candle' && cfg.width === 1 && cfg.style === 'dotted') {
         origDraw.call(this, ctx, scene, coords, theme, dataW, pricePane);
         return;
       }
@@ -241,10 +323,17 @@ export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
       const origCandleOverride = scene?.candleOverride;
       const origUp = theme?.upColor;
       const origDown = theme?.downColor;
+      const last = n > 0 ? scene.bars[n - 1] : null;
+      const strokeColor =
+        cfg.mode === 'custom'
+          ? cfg.color
+          : last
+            ? resolveNativePriceLineColor(scene, coords, theme, last)
+            : theme?.upColor ?? '#2962ff';
 
       try {
         scene.showPriceLine = false;
-        if (cfg.applyToLabel && theme && origStyle) {
+        if (cfg.mode === 'custom' && cfg.applyToLabel && theme && origStyle) {
           theme.upColor = cfg.color;
           theme.downColor = cfg.color;
           scene.candleOverride = null;
@@ -261,15 +350,14 @@ export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
         }
       }
 
-      if (!canDraw || !origShowPriceLine || !pricePane) return;
-      const last = scene.bars[n - 1];
-      if (!last || !Number.isFinite(Number(last.close))) return;
+      if (!canDraw || !origShowPriceLine || !pricePane || !last) return;
+      if (!Number.isFinite(Number(last.close))) return;
       const y = coords.priceToY(last.close, pricePane.scale, pricePane.bounds);
       if (y < pricePane.bounds.top || y > pricePane.bounds.top + pricePane.bounds.height) return;
 
       const yy = Math.round(y) + 0.5;
       ctx.save();
-      ctx.strokeStyle = cfg.color;
+      ctx.strokeStyle = strokeColor;
       ctx.lineWidth = cfg.width;
       applyDash(ctx, cfg.style);
       ctx.beginPath();
@@ -317,172 +405,171 @@ export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
 const hookedDialogs = new WeakSet<HTMLElement>();
 
 /**
- * Mounts custom Last Price Line appearance controls directly beneath Vela's native
- * `最新价线` (`[data-sd-id="scales.price-scale.last-price-line"]`) row inside Chart Settings.
+ * Mounts custom Last Price Line controls using Vela's native `@luxalgo/vela/ui` components
+ * directly inside the `坐标与线条` field grid (right after `坐标边框颜色`, matching
+ * `坐标边框颜色` and `十字光标` pixel-for-pixel).
  */
-export function mountPriceLineSettingsControl(dialogEl: HTMLElement): void {
+export function mountPriceLineSettingsControl(
+  dialogEl: HTMLElement,
+  getTheme: () => 'dark' | 'light'
+): void {
   if (hookedDialogs.has(dialogEl)) return;
   hookedDialogs.add(dialogEl);
 
   let unsubStore: (() => void) | null = null;
   let observer: MutationObserver | null = null;
+  let cleanupMounted: (() => void) | null = null;
+
+  const disposeMounted = () => {
+    unsubStore?.();
+    unsubStore = null;
+    cleanupMounted?.();
+    cleanupMounted = null;
+    for (const old of [...dialogEl.querySelectorAll('[data-gz-priceline-node="1"]')]) {
+      disposeWithin(old as HTMLElement);
+      old.remove();
+    }
+  };
 
   const ensureMounted = () => {
-    const anchor = dialogEl.querySelector(
-      '[data-sd-id="scales.price-scale.last-price-line"]'
-    ) as HTMLElement | null;
+    const anchor =
+      (dialogEl.querySelector(
+        '[data-sd-id="scales.price-scale.border-color"]'
+      ) as HTMLElement | null) ??
+      (dialogEl.querySelector(
+        '[data-sd-id="scales.price-scale.last-price-line"]'
+      ) as HTMLElement | null);
     if (!anchor) return;
-    if (anchor.nextElementSibling?.getAttribute('data-testid') === 'sd-priceline-settings') {
+    if (anchor.nextElementSibling?.getAttribute('data-testid') === 'sd-priceline-section') {
       return;
     }
-    dialogEl.querySelector('[data-testid="sd-priceline-settings"]')?.remove();
 
-    const box = document.createElement('div');
-    box.className = 'of-sd-priceline-box';
-    box.dataset.testid = 'sd-priceline-settings';
+    disposeMounted();
 
-    // Row 1: Mode selector + color picker + quick swatches
-    const rowTop = document.createElement('div');
-    rowTop.className = 'of-sd-priceline-row';
+    const themeMode = getTheme();
+    const chartTheme = resolveTheme(themeMode);
+    const initCfg = getPriceLineSettings();
 
-    const labelEl = document.createElement('span');
-    labelEl.className = 'of-sd-priceline-label';
-    labelEl.textContent = '价格线颜色';
+    const sectionEl = fieldSection('最新价线');
+    sectionEl.dataset.testid = 'sd-priceline-section';
+    sectionEl.dataset.gzPricelineNode = '1';
 
-    const controlsTop = document.createElement('div');
-    controlsTop.className = 'of-sd-priceline-controls';
+    const colorCtrl = createColorField({
+      shape: 'circle',
+      theme: chartTheme,
+      i18n: ZH_COLOR_PICKER_I18N,
+      getVal: () => {
+        const cfg = getPriceLineSettings();
+        return cfg.mode === 'custom' ? cfg.color : themeMode === 'light' ? '#787b86' : '#9598a1';
+      },
+      onVal: (v) => updatePriceLineSettings({ mode: 'custom', color: v }),
+    });
+    colorCtrl.el.dataset.testid = 'sd-priceline-color';
+    colorCtrl.el.setAttribute('aria-label', '最新价线颜色');
 
-    const modeSelect = document.createElement('select');
-    modeSelect.className = 'of-sd-paper-select of-sd-priceline-select';
-    modeSelect.dataset.testid = 'sd-priceline-mode';
-    for (const [value, text] of [
-      ['follow_candle', '跟随 K 线'],
-      ['custom', '自定义颜色'],
-    ]) {
-      const opt = document.createElement('option');
-      opt.value = value;
-      opt.textContent = text;
-      modeSelect.appendChild(opt);
-    }
+    const modeHintEl = document.createElement('span');
+    modeHintEl.className = 'of-sd-priceline-hint';
+    modeHintEl.dataset.testid = 'sd-priceline-mode-hint';
+    modeHintEl.textContent = '跟随 K 线';
 
-    const colorInput = document.createElement('input');
-    colorInput.type = 'color';
-    colorInput.className = 'of-sd-priceline-color-input';
-    colorInput.dataset.testid = 'sd-priceline-color';
-    colorInput.title = '选择自定义价格线颜色';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'of-sd-priceline-reset';
+    resetBtn.dataset.testid = 'sd-priceline-reset';
+    resetBtn.textContent = '恢复跟随';
+    resetBtn.addEventListener('click', () => {
+      updatePriceLineSettings({ mode: 'follow_candle' });
+    });
 
-    controlsTop.append(modeSelect, colorInput);
-    rowTop.append(labelEl, controlsTop);
+    const colorRow = fieldRow({
+      label: '颜色',
+      labelSize: 'sm',
+      fit: true,
+      className: 'vela-sd-row',
+      control: [colorCtrl.el, modeHintEl, resetBtn],
+    });
+    colorRow.dataset.testid = 'sd-priceline-color-row';
+    colorRow.dataset.gzPricelineNode = '1';
 
-    // Row 2: Quick contrast swatches
-    const swatchRow = document.createElement('div');
-    swatchRow.className = 'of-sd-priceline-swatches';
-    const swatchBtns: Array<{ color: string; btn: HTMLButtonElement }> = [];
-    for (const sw of QUICK_SWATCHES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'of-sd-priceline-swatch';
-      btn.style.backgroundColor = sw.color;
-      btn.title = sw.label;
-      btn.setAttribute('aria-label', sw.label);
-      btn.addEventListener('click', () => {
-        updatePriceLineSettings({ mode: 'custom', color: sw.color });
-      });
-      swatchBtns.push({ color: sw.color, btn });
-      swatchRow.appendChild(btn);
-    }
+    const widthCtrl = buildFieldControl({
+      kind: 'number',
+      value: initCfg.width,
+      min: 0.5,
+      max: 6,
+      step: 0.5,
+      fill: false,
+      commit: 'live',
+      steppers: true,
+      onChange: (v) => updatePriceLineSettings({ width: v }),
+      sync: () => getPriceLineSettings().width,
+    });
+    widthCtrl.el.dataset.testid = 'sd-priceline-width';
 
-    // Row 3: Width & line style (visible in custom mode)
-    const detailWrap = document.createElement('div');
-    detailWrap.className = 'of-sd-priceline-details';
+    const widthRow = fieldRow({
+      label: '宽度',
+      labelSize: 'sm',
+      className: 'vela-sd-row',
+      control: [widthCtrl.el],
+    });
+    widthRow.dataset.testid = 'sd-priceline-width-row';
+    widthRow.dataset.gzPricelineNode = '1';
 
-    const rowStyle = document.createElement('div');
-    rowStyle.className = 'of-sd-priceline-row';
+    const styleCtrl = buildFieldControl({
+      kind: 'select',
+      options: STYLE_CHOICES.map((c) => ({ value: c.value, label: c.label })),
+      value: initCfg.style,
+      fill: false,
+      theme: chartTheme,
+      onChange: (v) => updatePriceLineSettings({ style: v as PriceLineStyle }),
+      sync: () => getPriceLineSettings().style,
+    });
+    styleCtrl.el.dataset.testid = 'sd-priceline-style';
 
-    const styleLabel = document.createElement('span');
-    styleLabel.className = 'of-sd-priceline-label';
-    styleLabel.textContent = '粗细与线型';
+    const styleRow = fieldRow({
+      label: '样式',
+      labelSize: 'sm',
+      className: 'vela-sd-row',
+      control: styleCtrl.el,
+    });
+    styleRow.dataset.testid = 'sd-priceline-style-row';
+    styleRow.dataset.gzPricelineNode = '1';
 
-    const styleControls = document.createElement('div');
-    styleControls.className = 'of-sd-priceline-controls';
+    const applyLabelRow = fieldRow({
+      label: '同步右侧价格标签底色',
+      labelSize: 'sm',
+      bool: true,
+      toggle: {
+        checked: initCfg.applyToLabel,
+        onChange: (v) => updatePriceLineSettings({ applyToLabel: v }),
+        get: () => getPriceLineSettings().applyToLabel,
+      },
+      control: [],
+      className: 'vela-sd-bool',
+    });
+    applyLabelRow.dataset.testid = 'sd-priceline-apply-label-row';
+    applyLabelRow.dataset.gzPricelineNode = '1';
 
-    const widthSelect = document.createElement('select');
-    widthSelect.className = 'of-sd-paper-select of-sd-priceline-select';
-    widthSelect.dataset.testid = 'sd-priceline-width';
-    for (const w of WIDTH_CHOICES) {
-      const opt = document.createElement('option');
-      opt.value = String(w);
-      opt.textContent = `${w}px`;
-      widthSelect.appendChild(opt);
-    }
+    const nodes = [sectionEl, colorRow, widthRow, styleRow, applyLabelRow];
+    anchor.after(...nodes);
 
-    const lineStyleSelect = document.createElement('select');
-    lineStyleSelect.className = 'of-sd-paper-select of-sd-priceline-select';
-    lineStyleSelect.dataset.testid = 'sd-priceline-style';
-    for (const c of STYLE_CHOICES) {
-      const opt = document.createElement('option');
-      opt.value = c.value;
-      opt.textContent = c.label;
-      lineStyleSelect.appendChild(opt);
-    }
-
-    styleControls.append(widthSelect, lineStyleSelect);
-    rowStyle.append(styleLabel, styleControls);
-
-    // Row 4: Apply to right-axis tag
-    const applyRow = document.createElement('label');
-    applyRow.className = 'of-sd-priceline-check-row';
-    const applyCheck = document.createElement('input');
-    applyCheck.type = 'checkbox';
-    applyCheck.className = 'of-sd-paper-checkbox';
-    applyCheck.dataset.testid = 'sd-priceline-apply-label';
-    const applyText = document.createElement('span');
-    applyText.textContent = '同时修改右侧价格标签底色';
-    applyRow.append(applyCheck, applyText);
-
-    detailWrap.append(rowStyle, applyRow);
-    box.append(rowTop, swatchRow, detailWrap);
-
-    const syncUi = (cfg: PriceLineSettings) => {
-      modeSelect.value = cfg.mode;
-      colorInput.value = cfg.color;
-      widthSelect.value = String(cfg.width);
-      lineStyleSelect.value = cfg.style;
-      applyCheck.checked = cfg.applyToLabel;
-      detailWrap.style.display = cfg.mode === 'custom' ? 'flex' : 'none';
-      for (const item of swatchBtns) {
-        item.btn.classList.toggle(
-          'is-active',
-          cfg.mode === 'custom' && cfg.color.toLowerCase() === item.color.toLowerCase()
-        );
-      }
+    cleanupMounted = () => {
+      colorCtrl.destroy();
+      widthCtrl.destroy();
+      styleCtrl.destroy();
     };
 
-    modeSelect.addEventListener('change', () => {
-      updatePriceLineSettings({
-        mode: modeSelect.value === 'custom' ? 'custom' : 'follow_candle',
-      });
-    });
-    colorInput.addEventListener('input', () => {
-      updatePriceLineSettings({ mode: 'custom', color: colorInput.value });
-    });
-    widthSelect.addEventListener('change', () => {
-      updatePriceLineSettings({ mode: 'custom', width: Number(widthSelect.value) });
-    });
-    lineStyleSelect.addEventListener('change', () => {
-      updatePriceLineSettings({
-        mode: 'custom',
-        style: lineStyleSelect.value as PriceLineStyle,
-      });
-    });
-    applyCheck.addEventListener('change', () => {
-      updatePriceLineSettings({ applyToLabel: applyCheck.checked });
-    });
+    const syncUi = (cfg: PriceLineSettings) => {
+      modeHintEl.style.display = cfg.mode === 'custom' ? 'none' : '';
+      resetBtn.style.display = cfg.mode === 'custom' ? '' : 'none';
+      applyLabelRow.classList.toggle('vela-sd-soft', cfg.mode !== 'custom');
+      const syncEvent = new Event('vela-sync');
+      colorCtrl.el.dispatchEvent(syncEvent);
+      widthCtrl.el.dispatchEvent(new Event('vela-sync'));
+      styleCtrl.el.dispatchEvent(new Event('vela-sync'));
+      applyLabelRow.dispatchEvent(new Event('vela-sync'));
+    };
 
-    anchor.insertAdjacentElement('afterend', box);
-    syncUi(getPriceLineSettings());
-
-    unsubStore?.();
+    syncUi(initCfg);
     unsubStore = subscribePriceLineSettings(syncUi);
   };
 
@@ -490,8 +577,7 @@ export function mountPriceLineSettingsControl(dialogEl: HTMLElement): void {
 
   observer = new MutationObserver(() => {
     if (!dialogEl.isConnected) {
-      unsubStore?.();
-      unsubStore = null;
+      disposeMounted();
       observer?.disconnect();
       observer = null;
       return;

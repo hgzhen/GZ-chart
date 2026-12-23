@@ -564,7 +564,7 @@ export function VelaHost({
         markProgrammaticChange
       );
       mountPaperTradingSettingsTab(node);
-      mountPriceLineSettingsControl(node);
+      mountPriceLineSettingsControl(node, () => themeRef.current);
     };
 
     const onSurfaceOpen = (ev: Event) => {
