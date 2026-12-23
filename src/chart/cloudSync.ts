@@ -69,6 +69,7 @@ const EXACT_SYNC_KEYS = new Set([
   'gzchart-replay-saves-v1',
   'gzchart-paper-broker-v1',
   'gzchart-paper-display-settings-v1',
+  'gzchart-price-line-settings-v1',
   'gzchart-dpop-pos-v1',
 ]);
 
@@ -482,6 +483,15 @@ export function hasMeaningfulLocalCustomization(state: SyncedStatePayload): bool
     try {
       const pi = JSON.parse(storage['gzchart-personal-indicators-v1']) as unknown[];
       if (Array.isArray(pi) && pi.length > 0) return true;
+    } catch {
+      // ignore
+    }
+  }
+
+  if (storage['gzchart-price-line-settings-v1']) {
+    try {
+      const pls = JSON.parse(storage['gzchart-price-line-settings-v1']) as { mode?: string } | null;
+      if (pls?.mode === 'custom') return true;
     } catch {
       // ignore
     }

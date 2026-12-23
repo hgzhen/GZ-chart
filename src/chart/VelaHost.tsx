@@ -38,6 +38,10 @@ import {
 } from './chartTemplates';
 import { mountPaperTradingSettingsTab } from './paperSettingsTab';
 import {
+  installCustomPriceLineRenderer,
+  mountPriceLineSettingsControl,
+} from './priceLineSettings';
+import {
   createHistoricalJumpManager,
   type ActiveHistoricalStatus,
   type HistoricalJumpManager,
@@ -261,6 +265,7 @@ export function VelaHost({
 
     const disposeCustomTimeframes = wireCustomTimeframeMenu(ws);
     const disposePinePersistence = installPinePersistenceLifecycle(ws);
+    const disposePriceLineRenderer = installCustomPriceLineRenderer(ws);
 
     const wsAny = ws as unknown as {
       symbolPicker?: {
@@ -559,6 +564,7 @@ export function VelaHost({
         markProgrammaticChange
       );
       mountPaperTradingSettingsTab(node);
+      mountPriceLineSettingsControl(node);
     };
 
     const onSurfaceOpen = (ev: Event) => {
@@ -701,6 +707,7 @@ export function VelaHost({
       window.removeEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
       document.removeEventListener('visibilitychange', syncBackgroundRenderSuspend);
       disposeIndicatorFolder();
+      disposePriceLineRenderer();
       disposePinePersistence();
       disposeCustomTimeframes();
       drawingClipboard.dispose();

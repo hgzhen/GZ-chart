@@ -6348,3 +6348,96 @@ html[data-of-theme='light'] .gz-tv-dsp-tab[aria-selected='true'] {
   color: #ffffff;
 }
 
+/* =========================================================
+   Custom Last Price Line Settings (Chart Settings Dialog)
+   ========================================================= */
+.of-sd-priceline-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--of-border);
+  background: var(--of-surface);
+}
+
+.of-sd-priceline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.of-sd-priceline-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--of-text);
+  white-space: nowrap;
+}
+
+.of-sd-priceline-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.of-sd-priceline-select {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.of-sd-priceline-color-input {
+  width: 30px;
+  height: 26px;
+  padding: 1px;
+  border-radius: 5px;
+  border: 1px solid var(--of-border);
+  background: var(--of-panel);
+  cursor: pointer;
+}
+
+.of-sd-priceline-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.of-sd-priceline-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(148, 163, 184, 0.55);
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.of-sd-priceline-swatch:hover {
+  transform: scale(1.1);
+}
+
+.of-sd-priceline-swatch.is-active {
+  border-color: var(--of-accent, #2962ff);
+  box-shadow: 0 0 0 2px rgba(41, 98, 255, 0.35);
+}
+
+.of-sd-priceline-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--of-border);
+}
+
+.of-sd-priceline-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--of-text);
+  cursor: pointer;
+}
+
