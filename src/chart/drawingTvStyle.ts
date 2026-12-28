@@ -1,4 +1,5 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { createDrawing, distToSegment } from '@luxalgo/vela/plugin';
 
 export const TV_PRIMARY_BLUE = '#2962FF';
 export const TV_PRIMARY_FILL = 'rgba(41, 98, 255, 0.2)';
@@ -642,7 +643,63 @@ function findCellUserDrawings(
   );
 }
 
+const patchedParallelChannelProtos = new WeakSet<object>();
+
+/**
+ * TradingView-style parallel channel hit-testing:
+ * - Never hit-tests the shaded interior (`fill`) so dragging inside pans the chart.
+ * - When the midline is shown (default), only the dashed midline selects/moves the channel.
+ * - When `showMidline` is explicitly disabled, falls back to the outer border segments only.
+ */
+export function hitTestParallelChannel(
+  drawing: DrawingLike,
+  px: number,
+  py: number,
+  proj: PainterProjectorLike,
+  tol: number
+): boolean {
+  const g = typeof drawing.geometry === 'function' ? drawing.geometry(proj) : null;
+  if (!g || !Array.isArray(g.segments) || g.segments.length === 0) return false;
+
+  if (drawing.style?.showMidline !== false) {
+    const mid = computeChannelMidline(g.segments);
+    if (mid) {
+      return distToSegment(px, py, mid[0], mid[1], mid[2], mid[3]) <= tol + 2;
+    }
+  }
+
+  return g.segments.some(
+    (s) => distToSegment(px, py, s[0], s[1], s[2], s[3]) <= tol
+  );
+}
+
+function patchParallelChannelHitTest(): void {
+  const probe = createDrawing('parallelchannel', { paneId: 'price', anchors: [] });
+  if (!probe) return;
+  const proto = Object.getPrototypeOf(probe) as {
+    hitTest?: (
+      this: DrawingLike,
+      px: number,
+      py: number,
+      proj: PainterProjectorLike,
+      tol: number
+    ) => boolean;
+  } | null;
+  if (!proto || typeof proto.hitTest !== 'function' || patchedParallelChannelProtos.has(proto)) {
+    return;
+  }
+  patchedParallelChannelProtos.add(proto);
+  const origHitTest = proto.hitTest;
+  proto.hitTest = function patchedParallelChannelHitTest(px, py, proj, tol) {
+    if (this.type !== 'parallelchannel') {
+      return origHitTest.call(this, px, py, proj, tol);
+    }
+    return hitTestParallelChannel(this, px, py, proj, tol);
+  };
+}
+
 export function installDrawingTvStyle(ws: VelaWorkspace): () => void {
+  patchParallelChannelHitTest();
   const applyAllCells = () => {
     const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
     for (const cell of cells) {
