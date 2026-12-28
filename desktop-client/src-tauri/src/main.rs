@@ -6,7 +6,7 @@ mod titlebar;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -28,6 +28,7 @@ const WEBVIEW2_BACKGROUND_ARGS: &str = "--autoplay-policy=no-user-gesture-requir
 
 static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
 static RENDER_PAUSED: AtomicBool = AtomicBool::new(false);
+static LAST_RELOAD_MS: AtomicU64 = AtomicU64::new(0);
 
 fn set_webview_render_paused(window: &WebviewWindow, paused: bool) {
     let prev = RENDER_PAUSED.swap(paused, Ordering::AcqRel);
@@ -110,13 +111,37 @@ fn toggle_main_visibility(app: &AppHandle) {
 }
 
 fn reload_main_webview(window: &WebviewWindow) {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now_ms > 0 {
+        let prev = LAST_RELOAD_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < 250 {
+            return;
+        }
+        LAST_RELOAD_MS.store(now_ms, Ordering::Relaxed);
+    }
+
     #[cfg(target_os = "windows")]
     {
-        let _ = window.with_webview(|platform_webview| unsafe {
-            if let Ok(webview) = platform_webview.controller().CoreWebView2() {
-                let _ = webview.Reload();
+        let fallback_needed = std::sync::Arc::new(AtomicBool::new(false));
+        let flag_for_closure = fallback_needed.clone();
+        let res = window.with_webview(move |platform_webview| unsafe {
+            match platform_webview.controller().CoreWebView2() {
+                Ok(webview) => {
+                    if webview.Reload().is_err() {
+                        flag_for_closure.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(_) => {
+                    flag_for_closure.store(true, Ordering::Relaxed);
+                }
             }
         });
+        if res.is_err() || fallback_needed.load(Ordering::Relaxed) {
+            let _ = window.eval("window.location.reload()");
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -193,8 +218,8 @@ fn configure_windows_webview2(
         );
 
         // 2. Intercept only F5 / Ctrl+R (reload) and F11 (native fullscreen).
+        //    Defer calls onto the Tauri main thread to avoid WebView2 AcceleratorKeyPressed re-entrancy.
         //    Leave Shift+F, Alt+A, Alt+G, Ctrl+K, Ctrl+C/V/Z, Space, ArrowRight, Esc untouched for the webpage.
-        let webview_for_keys = webview.clone();
         let mut accel_token: i64 = 0;
         let _ = controller.add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -216,20 +241,29 @@ fn configure_windows_webview2(
                 let shift_down = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 let alt_down = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
 
-                if vk == u32::from(VK_F5.0) && !alt_down && !shift_down {
-                    let _ = webview_for_keys.Reload();
+                if vk == u32::from(VK_F5.0) && !alt_down {
                     let _ = args.SetHandled(true);
-                } else if vk == u32::from(VK_R.0) && ctrl_down && !alt_down && !shift_down {
-                    let _ = webview_for_keys.Reload();
+                    let win_reload = win_for_keys.clone();
+                    let _ = win_for_keys.run_on_main_thread(move || {
+                        reload_main_webview(&win_reload);
+                    });
+                } else if vk == u32::from(VK_R.0) && ctrl_down && !alt_down {
                     let _ = args.SetHandled(true);
+                    let win_reload = win_for_keys.clone();
+                    let _ = win_for_keys.run_on_main_thread(move || {
+                        reload_main_webview(&win_reload);
+                    });
                 } else if vk == u32::from(VK_F11.0) && !ctrl_down && !alt_down && !shift_down {
-                    if let Ok(is_fs) = win_for_keys.is_fullscreen() {
-                        let _ = win_for_keys.set_fullscreen(!is_fs);
-                        if custom_titlebar {
-                            sync_titlebar_state(&win_for_keys);
-                        }
-                    }
                     let _ = args.SetHandled(true);
+                    let win_fs = win_for_keys.clone();
+                    let _ = win_for_keys.run_on_main_thread(move || {
+                        if let Ok(is_fs) = win_fs.is_fullscreen() {
+                            let _ = win_fs.set_fullscreen(!is_fs);
+                            if custom_titlebar {
+                                sync_titlebar_state(&win_fs);
+                            }
+                        }
+                    });
                 }
 
                 Ok(())
@@ -266,6 +300,9 @@ fn configure_windows_webview2(
                     let _ = win_for_msg_outer.run_on_main_thread(move || match action {
                         titlebar::TitlebarAction::StartDrag => {
                             let _ = win_action.start_dragging();
+                        }
+                        titlebar::TitlebarAction::Reload => {
+                            reload_main_webview(&win_action);
                         }
                         titlebar::TitlebarAction::Minimize => {
                             set_webview_render_paused(&win_action, true);
@@ -468,7 +505,7 @@ fn main() {
             导致系统阻止访问 %LOCALAPPDATA% 并引发 WebView2 闪退。\n\n\
             解决方法：\n\
             1. 将 gzchart-desktop.exe 复制到工作区外的普通目录（如 D:\\Apps\\GZchart\\）后运行；\n\
-            2. 或运行安装包 GZchart_1.0.1_x64-setup.exe 安装后再启动。",
+            2. 或运行安装包 GZchart_1.0.2_x64-setup.exe 安装后再启动。",
             user_data_dir.display()
         );
         append_startup_log(&msg);

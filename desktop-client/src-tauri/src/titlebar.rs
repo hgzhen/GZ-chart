@@ -6,6 +6,7 @@ pub const TITLEBAR_INIT_SCRIPT: &str = include_str!("titlebar.js");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitlebarAction {
     StartDrag,
+    Reload,
     Minimize,
     ToggleMaximize,
     Close,
@@ -17,6 +18,7 @@ pub fn parse_action(raw: &str) -> Option<TitlebarAction> {
     let cmd = raw.strip_prefix(TITLEBAR_PREFIX)?;
     match cmd {
         "start_drag" => Some(TitlebarAction::StartDrag),
+        "reload" => Some(TitlebarAction::Reload),
         "minimize" => Some(TitlebarAction::Minimize),
         "toggle_maximize" => Some(TitlebarAction::ToggleMaximize),
         "close" => Some(TitlebarAction::Close),
@@ -44,6 +46,10 @@ mod tests {
         assert_eq!(
             parse_action("__gzchart_titlebar__:start_drag"),
             Some(TitlebarAction::StartDrag)
+        );
+        assert_eq!(
+            parse_action("__gzchart_titlebar__:reload"),
+            Some(TitlebarAction::Reload)
         );
         assert_eq!(
             parse_action("__gzchart_titlebar__:minimize"),

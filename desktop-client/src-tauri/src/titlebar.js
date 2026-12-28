@@ -56,6 +56,21 @@
     return span;
   }
 
+  function reloadIcon() {
+    var span = document.createElement('span');
+    span.setAttribute('aria-hidden', 'true');
+    span.style.display = 'inline-flex';
+    span.style.alignItems = 'center';
+    span.style.justifyContent = 'center';
+    span.style.pointerEvents = 'none';
+    span.innerHTML =
+      '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+      '<path d="M9.8 6A3.8 3.8 0 1 1 8.5 3.15" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>' +
+      '<path d="M8.85 1.35V3.55H6.65" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>';
+    return span;
+  }
+
   function minimizeIcon() {
     return svgEl('<path d="M1 5.5H9" stroke="currentColor" stroke-width="1"/>');
   }
@@ -121,7 +136,15 @@
     btn.setAttribute('data-gz-no-drag', '1');
     btn.className = 'gz-tb-btn' + (kind === 'close' ? ' gz-tb-close' : '');
 
-    if (kind === 'minimize') {
+    if (kind === 'reload') {
+      btn.title = '刷新页面 (F5)';
+      btn.setAttribute('aria-label', '刷新页面');
+      btn.appendChild(reloadIcon());
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        post('reload');
+      });
+    } else if (kind === 'minimize') {
       btn.title = '最小化';
       btn.setAttribute('aria-label', '最小化');
       btn.appendChild(minimizeIcon());
@@ -228,6 +251,7 @@
     });
 
     capsule.appendChild(grip);
+    capsule.appendChild(makeControlButton('reload'));
     capsule.appendChild(makeControlButton('minimize'));
     capsule.appendChild(makeControlButton('maximize'));
     capsule.appendChild(makeControlButton('close'));
@@ -278,6 +302,7 @@
         controls.id = 'gz-tb-controls';
         controls.className = 'gz-tb-controls';
         controls.setAttribute('data-gz-no-drag', '1');
+        controls.appendChild(makeControlButton('reload'));
         controls.appendChild(makeControlButton('minimize'));
         controls.appendChild(makeControlButton('maximize'));
         controls.appendChild(makeControlButton('close'));
@@ -328,9 +353,25 @@
     refreshMaxButtons();
   };
 
+  function onKeyDownFallback(e) {
+    if (e.isComposing) return;
+    var isF5 = e.key === 'F5' && !e.altKey;
+    var isCtrlR =
+      (e.key === 'r' || e.key === 'R') && e.ctrlKey && !e.altKey && !e.metaKey;
+    if (isF5 || isCtrlR) {
+      e.preventDefault();
+      post('reload');
+    }
+  }
+
   function boot() {
     ensureMounted();
     post('query_state');
+
+    if (!window.__gzchartDesktopKeyFallbackBound) {
+      window.__gzchartDesktopKeyFallbackBound = true;
+      window.addEventListener('keydown', onKeyDownFallback, true);
+    }
 
     if (!observer && document.documentElement) {
       observer = new MutationObserver(scheduleReconcile);
