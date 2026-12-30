@@ -11,7 +11,6 @@ import {
   Plus,
   Rewind,
   Settings,
-  Sparkles,
   Sun,
   Trash2,
   X,
@@ -45,7 +44,6 @@ interface WorkspaceTabStripProps {
   onTogglePaper: () => void;
   onOpenGoToTime: () => void;
   onOpenSettings: () => void;
-  onOpenAskAi: () => void;
 }
 
 function formatTfLabel(tf: string): string {
@@ -84,7 +82,6 @@ export function WorkspaceTabStrip({
   onTogglePaper,
   onOpenGoToTime,
   onOpenSettings,
-  onOpenAskAi,
 }: WorkspaceTabStripProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -523,12 +520,6 @@ export function WorkspaceTabStrip({
         >
           <Settings size={12} />
           <span>设置</span>
-        </button>
-
-        <button className="of-ask-pill" onClick={onOpenAskAi} title="AI 图表助手 (Ctrl+K)">
-          <Sparkles size={13} color="#38bdf8" />
-          <span>提问</span>
-          <span className="of-kbd">Ctrl K</span>
         </button>
 
         <button

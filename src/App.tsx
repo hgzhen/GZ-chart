@@ -80,7 +80,6 @@ import {
 import { DomWidget } from './components/DomWidget';
 import { SessionsClock } from './components/SessionsClock';
 import { HistoricalStatusBar } from './components/HistoricalStatusBar';
-import { AskAiModal } from './components/AskAiModal';
 import { GoToTimeModal } from './components/GoToTimeModal';
 import { ExportCsvModal } from './components/ExportCsvModal';
 import { AlertToastStack, type AlertCreateDraft } from './components/AlertsPanel';
@@ -180,7 +179,6 @@ export function App() {
   const [stripCollapsed, setStripCollapsed] = useState(false);
   const [activePanel, setActivePanel] = useState<SidePanelId>(null);
   const [showDom, setShowDom] = useState(false);
-  const [askOpen, setAskOpen] = useState(false);
   const [symbolSearch, setSymbolSearch] = useState<{
     open: boolean;
     query: string;
@@ -388,11 +386,6 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setAskOpen((o) => !o);
-        return;
-      }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'g') {
         const target = e.target;
         if (target instanceof HTMLElement) {
@@ -421,7 +414,7 @@ export function App() {
     const onToggleFullscreenKey = (e: KeyboardEvent) => {
       if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       if (e.code !== 'KeyF' && e.key.toLowerCase() !== 'f') return;
-      if (askOpen || goToOpen || exportCsvOpen || symbolSearchOpenRef.current) return;
+      if (goToOpen || exportCsvOpen || symbolSearchOpenRef.current) return;
       const target = e.target;
       if (target instanceof HTMLElement) {
         const tag = target.tagName;
@@ -446,7 +439,7 @@ export function App() {
     };
     window.addEventListener('keydown', onToggleFullscreenKey, true);
     return () => window.removeEventListener('keydown', onToggleFullscreenKey, true);
-  }, [askOpen, goToOpen, exportCsvOpen, authModalOpen, Boolean(syncConflict)]);
+  }, [goToOpen, exportCsvOpen, authModalOpen, Boolean(syncConflict)]);
 
   const tabsInitMountedRef = useRef(false);
   useEffect(() => {
@@ -2089,7 +2082,6 @@ export function App() {
   useEffect(() => {
     if (!replayOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (askOpen) return;
       const target = e.target;
       if (target instanceof HTMLElement) {
         const tag = target.tagName;
@@ -2118,7 +2110,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [replayOpen, pickingReplayCut, replayState.active, replaySpeedMs, askOpen]);
+  }, [replayOpen, pickingReplayCut, replayState.active, replaySpeedMs]);
 
   useEffect(() => {
     return onMarketRateLimit((ev) => {
@@ -2272,94 +2264,6 @@ export function App() {
     return result;
   }, [refreshScriptIndicators]);
 
-  const handleAiCommand = (raw: string): string => {
-    const q = raw.toLowerCase();
-    const ws = wsRef.current;
-    if (!ws) return '图表尚未就绪，请稍后再试。';
-
-    if (q.includes('footprint') || q.includes('足迹')) {
-      ws.active?.chart.renderer.set('priceStyle', 'footprint');
-      return '已将当前图表切换为「足迹图 (Footprint)」。';
-    }
-    if (q.includes('volume profile') || q.includes('vp') || q.includes('成交量分布')) {
-      ws.active?.chart.renderer.set('priceStyle', 'volume-profile');
-      return '已开启「成交量分布 (Volume Profile)」。';
-    }
-    if (q.includes('蜡烛') || q.includes('candle')) {
-      ws.active?.chart.renderer.set('priceStyle', 'candles');
-      return '已恢复标准蜡烛图。';
-    }
-    if (q.includes('亮色') || q.includes('light')) {
-      setTheme('light');
-      return '已切换为亮色主题。';
-    }
-    if (q.includes('暗色') || q.includes('dark')) {
-      setTheme('dark');
-      return '已切换为暗色主题。';
-    }
-    if (q.includes('四宫格') || q.includes('4图') || q.includes('layout 4')) {
-      ws.setLayout('4');
-      return '已切换为 4 图联动布局。';
-    }
-    if (q.includes('单图') || q.includes('layout 1')) {
-      ws.setLayout('1');
-      return '已切换为单图布局。';
-    }
-    if (q.includes('自选') || q.includes('watchlist')) {
-      setActivePanel('watchlist');
-      return '已打开右侧「自选列表」面板。';
-    }
-    if (q.includes('警报') || q.includes('提醒') || q.includes('alert')) {
-      setActivePanel('alerts');
-      return '已打开右侧「警报中心」面板，可授权并测试浏览器桌面通知与提示音。';
-    }
-    if (q.includes('回放') || q.includes('replay')) {
-      openReplayMode();
-      return '已打开「K线回放与模拟交易验证系统」。请点击图表中的K线或使用快捷回退按钮开始回放。';
-    }
-    if (q.includes('15m')) {
-      ws.active?.chart.setMarket({ symbol: ws.active.symbol, timeframe: '15' });
-      return '已切换时间周期为 15m。';
-    }
-    if (q.includes('1h') || q.includes('60')) {
-      ws.active?.chart.setMarket({ symbol: ws.active.symbol, timeframe: '60' });
-      return '已切换时间周期为 1h。';
-    }
-    if (q.includes('1d') || q.includes('日线')) {
-      ws.active?.chart.setMarket({ symbol: ws.active.symbol, timeframe: 'D' });
-      return '已切换时间周期为 1D 日线。';
-    }
-    if (q.includes('ustec') || q.includes('nasdaq') || q.includes('纳指')) {
-      ws.active?.chart.setMarket({ symbol: 'ICMARKETS:USTEC', timeframe: ws.active.timeframe });
-      return '已切换品种为 ICMARKETS:USTEC。';
-    }
-    if (q.includes('xau') || q.includes('黄金') || q.includes('gold')) {
-      ws.active?.chart.setMarket({ symbol: 'ICMARKETS:XAUUSD', timeframe: ws.active.timeframe });
-      return '已切换品种为 ICMARKETS:XAUUSD。';
-    }
-    if (q.includes('nvda')) {
-      ws.active?.chart.setMarket({ symbol: 'BINANCE:NVDAUSDT.P', timeframe: ws.active.timeframe });
-      return '已切换品种为 BINANCE:NVDAUSDT.P。';
-    }
-    if (q.includes('eurusd')) {
-      ws.active?.chart.setMarket({ symbol: 'ICMARKETS:EURUSD', timeframe: ws.active.timeframe });
-      return '已切换品种为 ICMARKETS:EURUSD。';
-    }
-    if (q.includes('btc')) {
-      ws.active?.chart.setMarket({ symbol: 'BINANCE:BTCUSDT.P', timeframe: ws.active.timeframe });
-      return '已切换品种为 BINANCE:BTCUSDT.P。';
-    }
-    if (q.includes('eth')) {
-      ws.active?.chart.setMarket({ symbol: 'BINANCE:ETHUSDT.P', timeframe: ws.active.timeframe });
-      return '已切换品种为 BINANCE:ETHUSDT.P。';
-    }
-    if (q.includes('sol')) {
-      ws.active?.chart.setMarket({ symbol: 'BINANCE:SOLUSDT.P', timeframe: ws.active.timeframe });
-      return '已切换品种为 BINANCE:SOLUSDT.P。';
-    }
-    return '已收到指令！目前支持：足迹图、成交量分布、蜡烛图、15m/1h/1D、USTEC/XAUUSD/NVDA/BTC/ETH/SOL、四宫格/单图、亮色/暗色主题、自选列表。';
-  };
-
   const triggerVelaPanel = (kind: 'objectTree' | 'dataWindow') => {
     const ws = wsRef.current as unknown as {
       openPanel?: (id: string) => void;
@@ -2491,7 +2395,6 @@ export function App() {
           onTogglePaper={togglePaperMode}
           onOpenGoToTime={() => setGoToOpen(true)}
           onOpenSettings={openChartSettings}
-          onOpenAskAi={() => setAskOpen(true)}
         />
       )}
 
@@ -2724,7 +2627,6 @@ export function App() {
         </button>
       )}
 
-      <AskAiModal open={askOpen} onClose={() => setAskOpen(false)} onCommand={handleAiCommand} />
       <GoToTimeModal
         open={goToOpen}
         symbol={marketInfo.symbol}

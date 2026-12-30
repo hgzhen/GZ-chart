@@ -1042,50 +1042,7 @@ body,
   padding: 8px 10px;
 }
 
-/* 5. Ask Chart AI Button & Modal */
-@property --of-ask-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
-
-@keyframes of-ask-sweep {
-  to {
-    --of-ask-angle: 360deg;
-  }
-}
-
-.of-ask-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: var(--of-surface);
-  color: var(--of-text-strong);
-  font-size: 12px;
-  font-weight: 500;
-  border: 1px solid var(--of-border);
-  cursor: pointer;
-  overflow: hidden;
-}
-
-.of-ask-pill::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  padding: 1px;
-  background: conic-gradient(from var(--of-ask-angle), transparent 0deg, #38bdf8 60deg, #818cf8 120deg, transparent 180deg);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  animation: of-ask-sweep 4s linear infinite;
-  pointer-events: none;
-}
-
+/* Keyboard Hint Badge */
 .of-kbd {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 10px;
@@ -1178,11 +1135,6 @@ body,
 .of-modal-close:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.of-ask-panel {
-  width: 440px;
-  height: 540px;
 }
 
 /* Fullscreen Floating Exit Pill */
