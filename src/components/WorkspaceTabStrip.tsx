@@ -5,9 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Columns2,
   FolderKanban,
-  Layers,
   Moon,
   Pencil,
   Plus,
@@ -32,8 +30,6 @@ interface WorkspaceTabStripProps {
   activeTabId: string;
   collapsed: boolean;
   theme: 'dark' | 'light';
-  isFootprint: boolean;
-  showDom: boolean;
   replayOpen: boolean;
   paperOpen: boolean;
   paperPositionCount?: number;
@@ -45,8 +41,6 @@ interface WorkspaceTabStripProps {
   onCloseTab: (id: string) => void;
   onToggleCollapse: () => void;
   onToggleTheme: () => void;
-  onToggleFootprint: () => void;
-  onToggleDom: () => void;
   onToggleReplay: () => void;
   onTogglePaper: () => void;
   onOpenGoToTime: () => void;
@@ -75,8 +69,6 @@ export function WorkspaceTabStrip({
   activeTabId,
   collapsed,
   theme,
-  isFootprint,
-  showDom,
   replayOpen,
   paperOpen,
   paperPositionCount = 0,
@@ -88,8 +80,6 @@ export function WorkspaceTabStrip({
   onCloseTab,
   onToggleCollapse,
   onToggleTheme,
-  onToggleFootprint,
-  onToggleDom,
   onToggleReplay,
   onTogglePaper,
   onOpenGoToTime,
@@ -495,24 +485,6 @@ export function WorkspaceTabStrip({
       </div>
 
       <div className="of-ws-strip-right">
-        <button
-          className={`of-chip ${isFootprint ? 'active' : ''}`}
-          onClick={onToggleFootprint}
-          title="一键切换足迹图 (Footprint) / K线"
-        >
-          <Layers size={12} />
-          <span>{isFootprint ? '足迹图 ✓' : '足迹图'}</span>
-        </button>
-
-        <button
-          className={`of-chip ${showDom ? 'active' : ''}`}
-          onClick={onToggleDom}
-          title="盘口梯子 (DOM Price Ladder)"
-        >
-          <Columns2 size={12} />
-          <span>DOM 盘口</span>
-        </button>
-
         <button
           className={`of-chip ${replayOpen ? 'active' : ''}`}
           onClick={onToggleReplay}

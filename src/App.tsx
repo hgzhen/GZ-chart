@@ -1540,14 +1540,6 @@ export function App() {
     [activeTabId, refreshScriptIndicators]
   );
 
-  const toggleFootprint = () => {
-    const chart = wsRef.current?.active?.chart;
-    if (!chart) return;
-    const next = marketInfo.priceStyle === 'footprint' ? 'candles' : 'footprint';
-    chart.renderer.set('priceStyle', next);
-    setMarketInfo((m) => ({ ...m, priceStyle: next }));
-  };
-
   const openSymbolSearchModal = useCallback((opts?: OpenSymbolSearchOpts & { pickOverride?: (sym: string) => void }) => {
     symbolSearchOpenRef.current = true;
     setSymbolSearch({
@@ -2484,8 +2476,6 @@ export function App() {
           activeTabId={activeTabId}
           collapsed={stripCollapsed}
           theme={theme}
-          isFootprint={marketInfo.priceStyle === 'footprint'}
-          showDom={showDom}
           replayOpen={replayOpen}
           paperOpen={paperOpen}
           paperPositionCount={paperSnap.positions.length}
@@ -2497,8 +2487,6 @@ export function App() {
           onCloseTab={handleCloseWorkspaceTab}
           onToggleCollapse={() => setStripCollapsed((c) => !c)}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onToggleFootprint={toggleFootprint}
-          onToggleDom={() => setShowDom((d) => !d)}
           onToggleReplay={toggleReplayMode}
           onTogglePaper={togglePaperMode}
           onOpenGoToTime={() => setGoToOpen(true)}
