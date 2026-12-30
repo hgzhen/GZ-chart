@@ -446,7 +446,7 @@ async function applySubscriptionReconcile() {
     }
   }
 
-  if (nextCtKey !== ctWatchedKey || (ctSyms.length > 0 && ctNeedsRetry)) {
+  if (nextCtKey !== ctWatchedKey || (ctSyms.length > 0 && (ctNeedsRetry || !getCtraderStatus().connected))) {
     ctNeedsRetry = false;
     if (ctWatcher) {
       try {
@@ -821,10 +821,14 @@ export async function sendDailyHealthCheck({
   });
 }
 
+let dailyCheckInFlight = false;
+let dailyCheckRetryAfterMs = 0;
+
 export async function checkDailyHealthTick({
   now = Date.now(),
   sendPush = sendWechatTemplateMessage,
 } = {}) {
+  if (dailyCheckInFlight || now < dailyCheckRetryAfterMs) return false;
   const cfg = getAlertEngineConfig();
   if (!cfg.dailyCheckEnabled) return false;
   const wechatCfg = getWechatConfig();
@@ -834,15 +838,24 @@ export async function checkDailyHealthTick({
   if (runtimeState.lastDailyCheckDate === dateKey) return false;
   if (hhmm < cfg.dailyCheckTime) return false;
 
-  runtimeState.lastDailyCheckDate = dateKey;
-  flushRuntimeStateNow();
-
+  dailyCheckInFlight = true;
   try {
-    await sendDailyHealthCheck({ now, sendPush });
-    return true;
-  } catch (err) {
-    console.error('[AlertEngine] 每日在线自检发送失败:', err?.message || err);
+    const res = await sendDailyHealthCheck({ now, sendPush });
+    if (res && res.ok === true) {
+      runtimeState.lastDailyCheckDate = dateKey;
+      dailyCheckRetryAfterMs = 0;
+      flushRuntimeStateNow();
+      return true;
+    }
+    dailyCheckRetryAfterMs = now + 15 * 60_000;
+    console.warn('[AlertEngine] 每日在线自检发送未成功，15 分钟后重试');
     return false;
+  } catch (err) {
+    dailyCheckRetryAfterMs = now + 15 * 60_000;
+    console.error('[AlertEngine] 每日在线自检发送失败，15 分钟后重试:', err?.message || err);
+    return false;
+  } finally {
+    dailyCheckInFlight = false;
   }
 }
 
@@ -947,7 +960,12 @@ export async function startAlertEngine() {
     const allSyms = collectActiveWatchSymbols();
     const needsCt = allSyms.some((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s));
     const needsTv = allSyms.some((s) => isTradingViewSymbol(s));
-    if (ctNeedsRetry || tvNeedsRetry || (needsCt && !ctWatcher) || (needsTv && !tvWatcher)) {
+    if (
+      ctNeedsRetry ||
+      tvNeedsRetry ||
+      (needsCt && (!ctWatcher || !getCtraderStatus().connected)) ||
+      (needsTv && !tvWatcher)
+    ) {
       void reconcileSubscriptions();
     }
   }, HEALTH_INTERVAL_MS);

@@ -995,13 +995,14 @@ export async function getBinanceCandles({ symbol, timeframe, fromMs, toMs, count
         mergeBarsIntoSeries(series, fetchedAll);
         dirty = true;
       }
-      if (dirty) {
-        saveKlineSeriesCache(parsed.market, parsed.apiSymbol, tf.interval, tf.stepMs, series);
-      }
 
+      // Filter from un-trimmed merged bars BEFORE saveKlineSeriesCache trims shared cache to 15,000 newest bars
       let bars = series.bars.filter((b) => b.time >= alignedFrom && b.time <= endLimit);
       if (tf.bucketMs || tf.monthlyFactor) {
         bars = resampleBars(bars, tf.bucketMs, tf);
+      }
+      if (dirty) {
+        saveKlineSeriesCache(parsed.market, parsed.apiSymbol, tf.interval, tf.stepMs, series);
       }
       return {
         bars,
@@ -1175,10 +1176,38 @@ const UTC_DAY_MS = 86_400_000;
 const UTC_DAILY_CONCURRENCY = 6;
 const UTC_DAILY_FAIL_BACKOFF_MS = 30_000;
 const UTC_DAILY_NO_TODAY_REFRESH_MS = 60_000;
+const UTC_DAILY_CACHE_MAX = 500;
+const UTC_DAILY_BACKOFF_MAX = 500;
 
 const utcDailyCache = new Map(); // `${market}|${apiSymbol}` -> { dayStartMs, prevClose, open, high, low, volume, quoteVolume, hasTodayBar, fetchedAt, wsUpdatedAt }
 const utcDailyInflight = new Map(); // `${market}|${apiSymbol}|${dayStartMs}` -> Promise
 const utcDailyFailBackoff = new Map(); // `${market}|${apiSymbol}` -> retryAfterMs
+
+function setUtcDailyCache(key, entry) {
+  utcDailyCache.delete(key);
+  utcDailyCache.set(key, entry);
+  while (utcDailyCache.size > UTC_DAILY_CACHE_MAX) {
+    const oldestKey = utcDailyCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    utcDailyCache.delete(oldestKey);
+  }
+}
+
+function setUtcDailyFailBackoff(key, retryAfterMs) {
+  const now = Date.now();
+  if (utcDailyFailBackoff.size >= UTC_DAILY_BACKOFF_MAX) {
+    for (const [k, exp] of utcDailyFailBackoff) {
+      if (exp <= now) utcDailyFailBackoff.delete(k);
+    }
+  }
+  utcDailyFailBackoff.delete(key);
+  utcDailyFailBackoff.set(key, retryAfterMs);
+  while (utcDailyFailBackoff.size > UTC_DAILY_BACKOFF_MAX) {
+    const oldestKey = utcDailyFailBackoff.keys().next().value;
+    if (oldestKey === undefined) break;
+    utcDailyFailBackoff.delete(oldestKey);
+  }
+}
 
 function utcDayStartMs(now = Date.now()) {
   return Math.floor(now / UTC_DAY_MS) * UTC_DAY_MS;
@@ -1208,6 +1237,7 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
   const existing = utcDailyCache.get(key);
   const backoffUntil = utcDailyFailBackoff.get(key) || 0;
   if (backoffUntil > now) return existing || null;
+  if (backoffUntil > 0) utcDailyFailBackoff.delete(key);
 
   const rl = getRateLimitState(market);
   if (rl.blockedUntil > now || rl.usedWeight1m >= 1800) {
@@ -1227,7 +1257,7 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
         8_000
       );
       if (!Array.isArray(rows) || rows.length === 0) {
-        utcDailyFailBackoff.set(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
+        setUtcDailyFailBackoff(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
         return utcDailyCache.get(key) || null;
       }
 
@@ -1245,7 +1275,7 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
         .sort((a, b) => a.time - b.time);
 
       if (parsed.length === 0) {
-        utcDailyFailBackoff.set(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
+        setUtcDailyFailBackoff(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
         return utcDailyCache.get(key) || null;
       }
 
@@ -1258,7 +1288,7 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
         const effectiveDayStart = newest.time;
         const prevClose = parsed.length >= 2 ? parsed[parsed.length - 2].close : newest.open;
         if (!Number.isFinite(prevClose) || prevClose <= 0) {
-          utcDailyFailBackoff.set(key, fetchedAt + UTC_DAILY_FAIL_BACKOFF_MS);
+          setUtcDailyFailBackoff(key, fetchedAt + UTC_DAILY_FAIL_BACKOFF_MS);
           return prevEntry || null;
         }
         const keepLiveWsStats =
@@ -1281,7 +1311,7 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
       } else {
         const prevClose = newest.close;
         if (!Number.isFinite(prevClose) || prevClose <= 0) {
-          utcDailyFailBackoff.set(key, fetchedAt + UTC_DAILY_FAIL_BACKOFF_MS);
+          setUtcDailyFailBackoff(key, fetchedAt + UTC_DAILY_FAIL_BACKOFF_MS);
           return prevEntry || null;
         }
         nextEntry = {
@@ -1298,11 +1328,11 @@ async function fetchUtcDailyBaseline(market, apiSymbol, todayStart) {
         };
       }
 
-      utcDailyCache.set(key, nextEntry);
+      setUtcDailyCache(key, nextEntry);
       utcDailyFailBackoff.delete(key);
       return nextEntry;
     } catch {
-      utcDailyFailBackoff.set(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
+      setUtcDailyFailBackoff(key, Date.now() + UTC_DAILY_FAIL_BACKOFF_MS);
       return utcDailyCache.get(key) || null;
     }
   })().finally(() => {
@@ -1620,13 +1650,90 @@ export async function watchBinanceCandle(rawSymbol, timeframe, { onBar, onError 
         ? [`${CM_WS_BASE}/stream?streams=${stream}`]
         : SPOT_WS_BASES.map((b) => `${b}/stream?streams=${stream}`);
 
-  // Sub-bar map keeps live 45m / 3h aggregation exact within the active bucket
+  // Sub-bar map keeps live 45m / 3h / multi-month aggregation exact within the active bucket
+  const isResampled = Boolean(tf.bucketMs || tf.monthlyFactor);
   let activeBucketStart = null;
   const activeSubBars = new Map();
+  let stopped = false;
+  let warmupDone = !isResampled;
+  const pendingSubBars = [];
 
-  return openManagedStream(urls, {
+  const computeBucketStart = (ts) =>
+    tf.monthlyFactor
+      ? monthlyBucketStart(ts, tf.monthlyFactor)
+      : Math.floor(ts / tf.bucketMs) * tf.bucketMs;
+
+  const mergeAndEmit = (subBar) => {
+    const bucketStart = computeBucketStart(subBar.time);
+    if (activeBucketStart !== bucketStart) {
+      activeBucketStart = bucketStart;
+      activeSubBars.clear();
+    }
+    activeSubBars.set(subBar.time, subBar);
+
+    const ordered = [...activeSubBars.values()].sort((a, b) => a.time - b.time);
+    if (ordered.length === 0) return;
+
+    let high = ordered[0].high;
+    let low = ordered[0].low;
+    let volume = 0;
+    for (const b of ordered) {
+      if (b.high > high) high = b.high;
+      if (b.low < low) low = b.low;
+      volume += b.volume;
+    }
+
+    onBar({
+      time: bucketStart,
+      open: ordered[0].open,
+      high,
+      low,
+      close: ordered[ordered.length - 1].close,
+      volume,
+    });
+  };
+
+  if (isResampled) {
+    const now = Date.now();
+    const initBucketStart = computeBucketStart(now);
+    const estBars = Math.min(1000, Math.max(2, Math.ceil((now - initBucketStart) / tf.stepMs) + 2));
+    const qs = new URLSearchParams({
+      symbol: parsed.apiSymbol,
+      interval: tf.interval,
+      startTime: String(initBucketStart),
+      endTime: String(now),
+      limit: String(estBars),
+    });
+    binanceFetchJson(parsed.market, `/klines?${qs.toString()}`, 10_000)
+      .then((rows) => {
+        if (stopped || !Array.isArray(rows)) return;
+        for (const r of rows) {
+          const b = mapKlineRow(r);
+          if (!Number.isFinite(b.close)) continue;
+          const bStart = computeBucketStart(b.time);
+          if (bStart === initBucketStart) {
+            activeBucketStart = initBucketStart;
+            activeSubBars.set(b.time, b);
+          }
+        }
+      })
+      .catch(() => {
+        // Proceed gracefully with live bars if warmup fails
+      })
+      .finally(() => {
+        if (stopped) return;
+        warmupDone = true;
+        const queued = pendingSubBars.splice(0);
+        for (const sb of queued) {
+          mergeAndEmit(sb);
+        }
+      });
+  }
+
+  const streamHandle = openManagedStream(urls, {
     onError,
     onMessage: (frame) => {
+      if (stopped) return;
       const payload = frame?.data || frame;
       const k = payload?.k;
       if (!k) return;
@@ -1640,42 +1747,28 @@ export async function watchBinanceCandle(rawSymbol, timeframe, { onBar, onError 
       };
       if (!Number.isFinite(subBar.close)) return;
 
-      if (!tf.bucketMs && !tf.monthlyFactor) {
+      if (!isResampled) {
         onBar(subBar);
         return;
       }
 
-      const bucketStart = tf.monthlyFactor
-        ? monthlyBucketStart(subBar.time, tf.monthlyFactor)
-        : Math.floor(subBar.time / tf.bucketMs) * tf.bucketMs;
-      if (activeBucketStart !== bucketStart) {
-        activeBucketStart = bucketStart;
-        activeSubBars.clear();
-      }
-      activeSubBars.set(subBar.time, subBar);
-
-      const ordered = [...activeSubBars.values()].sort((a, b) => a.time - b.time);
-      if (ordered.length === 0) return;
-
-      let high = ordered[0].high;
-      let low = ordered[0].low;
-      let volume = 0;
-      for (const b of ordered) {
-        if (b.high > high) high = b.high;
-        if (b.low < low) low = b.low;
-        volume += b.volume;
+      if (!warmupDone) {
+        pendingSubBars.push(subBar);
+        if (pendingSubBars.length > 500) pendingSubBars.shift();
+        return;
       }
 
-      onBar({
-        time: bucketStart,
-        open: ordered[0].open,
-        high,
-        low,
-        close: ordered[ordered.length - 1].close,
-        volume,
-      });
+      mergeAndEmit(subBar);
     },
   });
+
+  return {
+    stop: async () => {
+      stopped = true;
+      pendingSubBars.length = 0;
+      await streamHandle.stop();
+    },
+  };
 }
 
 export async function watchBinanceQuotes(symbols, { onData, onError }) {
@@ -1804,7 +1897,7 @@ export async function watchBinanceQuotes(symbols, { onData, onError }) {
           fetchedAt: now,
           wsUpdatedAt: now,
         };
-        utcDailyCache.set(cacheKey, entry);
+        setUtcDailyCache(cacheKey, entry);
       } else {
         if (entry && entry.dayStartMs === barStart) {
           entry.open = Number.isFinite(open) ? open : entry.open;
@@ -1828,7 +1921,7 @@ export async function watchBinanceQuotes(symbols, { onData, onError }) {
             fetchedAt: 0,
             wsUpdatedAt: now,
           };
-          utcDailyCache.set(cacheKey, entry);
+          setUtcDailyCache(cacheKey, entry);
           void ensureUtcDailyBaselines(market, [apiSymbol]).then(() => {
             if (stopped) return;
             const refreshed = utcDailyCache.get(cacheKey);

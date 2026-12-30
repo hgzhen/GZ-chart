@@ -334,42 +334,95 @@ export async function searchTradingViewSymbols(q, categoryFilter = 'all', limit 
 function mapTimeframeToTv(rawTf) {
   const tf = String(rawTf || '60').trim();
   const upper = tf.toUpperCase();
-  if (upper === '1D' || upper === 'D') return { nativeTf: 'D', resampleFactor: 1, stepMs: 86_400_000 };
-  if (upper === '1W' || upper === 'W') return { nativeTf: 'W', resampleFactor: 1, stepMs: 7 * 86_400_000 };
-  if (upper === '1M' || upper === 'M') return { nativeTf: 'M', resampleFactor: 1, stepMs: 30 * 86_400_000 };
+  if (upper === '1D' || upper === 'D') return { nativeTf: 'D', resampleFactor: 1, stepMs: 86_400_000, monthlyFactor: 0 };
+  if (upper === '1W' || upper === 'W') return { nativeTf: 'W', resampleFactor: 1, stepMs: 7 * 86_400_000, monthlyFactor: 0 };
+  if (upper === '1M' || upper === 'M') return { nativeTf: 'M', resampleFactor: 1, stepMs: 30 * 86_400_000, monthlyFactor: 1 };
+
+  const multiMonthMatch = /^(\d+)M$/.exec(tf);
+  if (multiMonthMatch) {
+    const months = Number(multiMonthMatch[1]);
+    if (months >= 1 && months <= 12) {
+      return {
+        nativeTf: 'M',
+        resampleFactor: months,
+        stepMs: months * 30 * 86_400_000,
+        monthlyFactor: months,
+      };
+    }
+  }
 
   let mins = NaN;
   if (/^\d+$/.test(upper)) {
     mins = Number(upper);
+    if (mins >= 86400 && mins % 43200 === 0 && mins / 43200 <= 12) {
+      const months = mins / 43200;
+      return {
+        nativeTf: 'M',
+        resampleFactor: months,
+        stepMs: months * 30 * 86_400_000,
+        monthlyFactor: months,
+      };
+    }
   } else if (/^\d+[mM]$/.test(tf)) {
     mins = Number(tf.slice(0, -1));
   } else if (/^\d+[hH]$/.test(tf)) {
     mins = Number(tf.slice(0, -1)) * 60;
   } else if (/^\d+[dD]$/.test(tf)) {
     const days = Number(tf.slice(0, -1));
-    if (days === 1) return { nativeTf: 'D', resampleFactor: 1, stepMs: 86_400_000 };
-    return { nativeTf: 'D', resampleFactor: days, stepMs: days * 86_400_000 };
+    if (days === 1) return { nativeTf: 'D', resampleFactor: 1, stepMs: 86_400_000, monthlyFactor: 0 };
+    return { nativeTf: 'D', resampleFactor: days, stepMs: days * 86_400_000, monthlyFactor: 0 };
   }
 
   const nativeMinutes = new Set([1, 3, 5, 15, 30, 45, 60, 120, 180, 240]);
   if (Number.isFinite(mins) && mins > 0) {
     if (nativeMinutes.has(mins)) {
-      return { nativeTf: String(mins), resampleFactor: 1, stepMs: mins * 60_000 };
+      return { nativeTf: String(mins), resampleFactor: 1, stepMs: mins * 60_000, monthlyFactor: 0 };
     }
     if (mins % 60 === 0) {
       const hours = mins / 60;
       if (hours % 4 === 0) {
-        return { nativeTf: '240', resampleFactor: hours / 4, stepMs: mins * 60_000 };
+        return { nativeTf: '240', resampleFactor: hours / 4, stepMs: mins * 60_000, monthlyFactor: 0 };
       }
-      return { nativeTf: '60', resampleFactor: hours, stepMs: mins * 60_000 };
+      return { nativeTf: '60', resampleFactor: hours, stepMs: mins * 60_000, monthlyFactor: 0 };
     }
     if (mins % 5 === 0 && mins > 5 && mins < 60) {
-      return { nativeTf: '5', resampleFactor: mins / 5, stepMs: mins * 60_000 };
+      return { nativeTf: '5', resampleFactor: mins / 5, stepMs: mins * 60_000, monthlyFactor: 0 };
     }
-    return { nativeTf: '1', resampleFactor: mins, stepMs: mins * 60_000 };
+    return { nativeTf: '1', resampleFactor: mins, stepMs: mins * 60_000, monthlyFactor: 0 };
   }
 
-  return { nativeTf: '60', resampleFactor: 1, stepMs: 3_600_000 };
+  return { nativeTf: '60', resampleFactor: 1, stepMs: 3_600_000, monthlyFactor: 0 };
+}
+
+function monthlyBucketStart(ms, months) {
+  const d = new Date(ms);
+  const idx = Math.floor((d.getUTCFullYear() * 12 + d.getUTCMonth()) / months) * months;
+  return Date.UTC(Math.floor(idx / 12), idx % 12, 1);
+}
+
+function resampleMonthlyBars(bars, months) {
+  if (!Array.isArray(bars) || bars.length === 0 || !months || months <= 1) return bars;
+  const buckets = new Map();
+  for (const b of bars) {
+    const key = monthlyBucketStart(b.time, months);
+    const prev = buckets.get(key);
+    if (!prev) {
+      buckets.set(key, {
+        time: key,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume || 0,
+      });
+    } else {
+      prev.high = Math.max(prev.high, b.high);
+      prev.low = Math.min(prev.low, b.low);
+      prev.close = b.close;
+      prev.volume += b.volume || 0;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.time - b.time);
 }
 
 function normalizeCandleTimeMs(rawTime) {
@@ -391,7 +444,10 @@ function normalizeCandle(raw) {
   return { time, open, high, low, close, volume };
 }
 
-function resampleBars(bars, bucketMs) {
+function resampleBars(bars, bucketMs, tf) {
+  if (tf?.monthlyFactor && tf.monthlyFactor > 1) {
+    return resampleMonthlyBars(bars, tf.monthlyFactor);
+  }
   if (!Array.isArray(bars) || bars.length === 0 || bucketMs <= 0) return bars;
   const buckets = new Map();
   for (const b of bars) {
@@ -526,7 +582,7 @@ export async function getTradingViewCandles({
   bars.sort((a, b) => a.time - b.time);
 
   if (mapped.resampleFactor > 1) {
-    bars = resampleBars(bars, mapped.stepMs);
+    bars = resampleBars(bars, mapped.stepMs, mapped);
   }
   if (fromMs != null && Number.isFinite(Number(fromMs))) {
     const minT = Number(fromMs);
@@ -633,7 +689,7 @@ export async function watchTradingViewCandle(symbol, timeframe, handlers = {}) {
   }
 
   const mapped = mapTimeframeToTv(timeframe);
-  const count = mapped.resampleFactor > 1 ? Math.min(mapped.resampleFactor * 3 + 2, 120) : 5;
+  const count = mapped.resampleFactor > 1 ? Math.min(Math.max(10, mapped.resampleFactor * 5), 120) : 5;
   const client = await getSharedClient().catch(() => null);
   let lastKey = '';
 
@@ -657,7 +713,7 @@ export async function watchTradingViewCandle(symbol, timeframe, handlers = {}) {
         if (normBars.length === 0) return;
         normBars.sort((a, b) => a.time - b.time);
         if (mapped.resampleFactor > 1) {
-          normBars = resampleBars(normBars, mapped.stepMs);
+          normBars = resampleBars(normBars, mapped.stepMs, mapped);
         }
         const latest = normBars[normBars.length - 1];
         if (!latest) return;

@@ -6,6 +6,8 @@ import {
   disposeWithin,
   fieldRow,
   fieldSection,
+  ownTeardown,
+  SURFACE_CLOSE_EVENT,
 } from '@luxalgo/vela/ui';
 import { CLOUD_SYNC_APPLIED_EVENT, notifySyncedStorageChange } from './cloudSync';
 
@@ -281,12 +283,27 @@ function applyDash(ctx: CanvasRenderingContext2D, style: PriceLineStyle): void {
  */
 export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
   const patchedChromes = new Set<ChromeRuntime>();
+  const cellChromes = new Map<string, ChromeRuntime>();
 
-  const patchCell = (cell: { chart?: unknown }) => {
+  const restoreChrome = (chrome: ChromeRuntime | undefined) => {
+    if (!chrome) return;
+    if (chrome.__gzOrigDrawPriceLine) {
+      chrome.drawPriceLineAndCountdown = chrome.__gzOrigDrawPriceLine;
+      delete chrome.__gzOrigDrawPriceLine;
+    }
+    patchedChromes.delete(chrome);
+  };
+
+  const patchCell = (cell: { id?: string; chart?: unknown }) => {
     const port = (cell.chart as unknown as { rendererPort?: RendererPortRuntime } | undefined)
       ?.rendererPort;
     const chrome = port?.chrome;
     if (!chrome || typeof chrome.drawPriceLineAndCountdown !== 'function') return;
+    if (cell.id) {
+      const prev = cellChromes.get(cell.id);
+      if (prev && prev !== chrome) restoreChrome(prev);
+      cellChromes.set(cell.id, chrome);
+    }
     if (chrome.__gzOrigDrawPriceLine) {
       patchedChromes.add(chrome);
       return;
@@ -383,22 +400,29 @@ export function installCustomPriceLineRenderer(ws: VelaWorkspace): () => void {
 
   const unsubSettings = subscribePriceLineSettings(repaintAll);
   const wsTyped = ws as unknown as {
-    on?: (evt: string, cb: () => void) => () => void;
+    on?: (evt: string, cb: (payload?: { id?: string; cell?: { id?: string } }) => void) => () => void;
   };
   const unsubCreated = wsTyped.on?.('cell:created', () => {
     repaintAll();
+  });
+  const unsubDestroyed = wsTyped.on?.('cell:destroyed', (payload) => {
+    const id = payload?.id || payload?.cell?.id;
+    if (!id) return;
+    const chrome = cellChromes.get(id);
+    if (chrome) {
+      restoreChrome(chrome);
+      cellChromes.delete(id);
+    }
   });
 
   return () => {
     unsubSettings();
     unsubCreated?.();
-    for (const chrome of patchedChromes) {
-      if (chrome.__gzOrigDrawPriceLine) {
-        chrome.drawPriceLineAndCountdown = chrome.__gzOrigDrawPriceLine;
-        delete chrome.__gzOrigDrawPriceLine;
-      }
+    unsubDestroyed?.();
+    for (const chrome of [...patchedChromes]) {
+      restoreChrome(chrome);
     }
-    patchedChromes.clear();
+    cellChromes.clear();
   };
 }
 
@@ -419,6 +443,7 @@ export function mountPriceLineSettingsControl(
   let unsubStore: (() => void) | null = null;
   let observer: MutationObserver | null = null;
   let cleanupMounted: (() => void) | null = null;
+  let tornDown = false;
 
   const disposeMounted = () => {
     unsubStore?.();
@@ -431,7 +456,24 @@ export function mountPriceLineSettingsControl(
     }
   };
 
+  const onSurfaceClose = (ev: Event) => {
+    if (ev.target === dialogEl || !dialogEl.isConnected) {
+      fullTeardown();
+    }
+  };
+
+  const fullTeardown = () => {
+    if (tornDown) return;
+    tornDown = true;
+    disposeMounted();
+    observer?.disconnect();
+    observer = null;
+    dialogEl.removeEventListener(SURFACE_CLOSE_EVENT, onSurfaceClose);
+    document.removeEventListener(SURFACE_CLOSE_EVENT, onSurfaceClose);
+  };
+
   const ensureMounted = () => {
+    if (tornDown || !dialogEl.isConnected) return;
     const anchor =
       (dialogEl.querySelector(
         '[data-sd-id="scales.price-scale.border-color"]'
@@ -551,6 +593,7 @@ export function mountPriceLineSettingsControl(
 
     const nodes = [sectionEl, colorRow, widthRow, styleRow, applyLabelRow];
     anchor.after(...nodes);
+    ownTeardown(sectionEl, disposeMounted);
 
     cleanupMounted = () => {
       colorCtrl.destroy();
@@ -575,11 +618,12 @@ export function mountPriceLineSettingsControl(
 
   ensureMounted();
 
+  dialogEl.addEventListener(SURFACE_CLOSE_EVENT, onSurfaceClose);
+  document.addEventListener(SURFACE_CLOSE_EVENT, onSurfaceClose);
+
   observer = new MutationObserver(() => {
     if (!dialogEl.isConnected) {
-      disposeMounted();
-      observer?.disconnect();
-      observer = null;
+      fullTeardown();
       return;
     }
     ensureMounted();

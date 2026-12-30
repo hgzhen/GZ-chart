@@ -173,6 +173,9 @@
   }
 
   function updateMaxButtonVisual(btn) {
+    var state = isMaximized ? '1' : '0';
+    if (btn.dataset.gzMaxState === state && btn.firstChild) return;
+    btn.dataset.gzMaxState = state;
     var label = isMaximized ? '还原' : '最大化';
     btn.title = label;
     btn.setAttribute('aria-label', label);
@@ -374,7 +377,19 @@
     }
 
     if (!observer && document.documentElement) {
-      observer = new MutationObserver(scheduleReconcile);
+      observer = new MutationObserver(function (records) {
+        var allOwn = records.length > 0;
+        for (var i = 0; i < records.length; i++) {
+          var t = records[i].target;
+          var el = t && t.nodeType === 1 ? t : t && t.parentElement;
+          if (!el || !el.closest || !el.closest('#gz-tb-controls, #gz-tb-collapsed-controls, #gz-tb-fallback')) {
+            allOwn = false;
+            break;
+          }
+        }
+        if (allOwn) return;
+        scheduleReconcile();
+      });
       observer.observe(document.documentElement, { childList: true, subtree: true });
     }
   }

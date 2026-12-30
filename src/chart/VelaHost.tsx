@@ -54,7 +54,11 @@ import {
   isShiftHeld,
 } from './drawingClipboard';
 import { wireCustomTimeframeMenu } from './customTimeframes';
-import { createSyncedVelaStorage, notifySyncedStorageChange } from './cloudSync';
+import {
+  CLOUD_SYNC_APPLIED_EVENT,
+  createSyncedVelaStorage,
+  notifySyncedStorageChange,
+} from './cloudSync';
 import { installDrawingShiftSnap } from './drawingShiftSnap';
 import { installDrawingLineLabel } from './drawingLineLabel';
 import { installDrawingTvStyle } from './drawingTvStyle';
@@ -496,13 +500,26 @@ export function VelaHost({
     });
 
     let activeCellUnsub: (() => void) | null = null;
+    let boundActiveCellId: string | null = null;
+    let boundActiveChart: unknown = null;
     let configSaveTimer: number | null = null;
 
     const bindActiveCell = () => {
+      const cell = ws.active;
+      if (!cell) {
+        activeCellUnsub?.();
+        activeCellUnsub = null;
+        boundActiveCellId = null;
+        boundActiveChart = null;
+        return;
+      }
+      if (cell.id === boundActiveCellId && cell.chart === boundActiveChart) {
+        return;
+      }
       activeCellUnsub?.();
       activeCellUnsub = null;
-      const cell = ws.active;
-      if (!cell) return;
+      boundActiveCellId = cell.id;
+      boundActiveChart = cell.chart;
 
       const u1 = cell.chart.renderer.onConfigChanged(() => {
         if (Date.now() < suppressConfigSaveUntilRef.current) return;
@@ -615,8 +632,18 @@ export function VelaHost({
       bindActiveCell();
       syncActiveInfo();
     });
+    bind('cell:destroyed', (payload) => {
+      const p = payload as unknown as { id?: string; cell?: { id?: string } } | undefined;
+      const destroyedId = p?.id || p?.cell?.id;
+      if (destroyedId && destroyedId === boundActiveCellId) {
+        activeCellUnsub?.();
+        activeCellUnsub = null;
+        boundActiveCellId = null;
+        boundActiveChart = null;
+      }
+      bindActiveCell();
+    });
     bind('cell:priceStyle', syncActiveInfo);
-    bind('state:changed', syncActiveInfo);
     const syncBackgroundRenderSuspend = () => {
       const docHidden = typeof document !== 'undefined' && document.hidden;
       const maxId = ws.maximizedCell;
@@ -630,8 +657,23 @@ export function VelaHost({
         }
       }
     };
+    const scheduleSuspendSync = () => {
+      queueMicrotask(syncBackgroundRenderSuspend);
+    };
+    bind('state:changed', () => {
+      syncActiveInfo();
+      scheduleSuspendSync();
+    });
+    bind('layout:changed', () => {
+      bindActiveCell();
+      scheduleSuspendSync();
+    });
     document.addEventListener('visibilitychange', syncBackgroundRenderSuspend);
-    bind('cell:created', syncBackgroundRenderSuspend);
+    window.addEventListener(CLOUD_SYNC_APPLIED_EVENT, scheduleSuspendSync);
+    bind('cell:created', () => {
+      bindActiveCell();
+      syncBackgroundRenderSuspend();
+    });
     syncBackgroundRenderSuspend();
     bind('fullscreen:changed', (payload) => {
       onFullscreenChangeRef.current(Boolean(payload?.on));
@@ -708,6 +750,7 @@ export function VelaHost({
       window.removeEventListener('gz:copy-screenshot', onCopyScreenshot);
       window.removeEventListener('gz:clear-active-drawings', clearActiveSymbolDrawings);
       document.removeEventListener('visibilitychange', syncBackgroundRenderSuspend);
+      window.removeEventListener(CLOUD_SYNC_APPLIED_EVENT, scheduleSuspendSync);
       disposeIndicatorFolder();
       disposeCandleGeometry();
       disposePriceLineRenderer();

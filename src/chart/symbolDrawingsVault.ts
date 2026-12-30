@@ -61,14 +61,25 @@ function writeVault(vaultKey: string, doc: SymbolDrawingsVaultDoc, notify = true
 
 interface CellLike {
   id: string;
+  symbol?: string;
   chart: {
     symbol?: string;
+    market?: { symbol?: string } | null;
     drawings?: {
       toJSON?: () => SerializedDrawingsDoc;
       fromJSON?: (doc: SerializedDrawingsDoc) => void;
     };
     on?: (evt: string, cb: (payload?: Record<string, unknown>) => void) => () => void;
   };
+}
+
+function resolveCellSymbol(cell: CellLike | null | undefined): string {
+  if (!cell) return '';
+  return (
+    normalizeSymbolKey(cell.symbol) ||
+    normalizeSymbolKey(cell.chart?.market?.symbol) ||
+    normalizeSymbolKey(cell.chart?.symbol)
+  );
 }
 
 export function installSymbolDrawingsVault(ws: VelaWorkspace, persistKey: string): () => void {
@@ -80,17 +91,24 @@ export function installSymbolDrawingsVault(ws: VelaWorkspace, persistKey: string
   const wsAny = ws as unknown as {
     cells?: () => CellLike[];
     active?: CellLike | null;
-    on?: (evt: string, cb: () => void) => () => void;
+    on?: (evt: string, cb: (payload?: { id?: string; cell?: CellLike }) => void) => () => void;
   };
 
   const unsubs: Array<() => void> = [];
   const hookedCharts = new WeakSet<object>();
   const swappingCells = new Set<string>();
-  const cellSymbolMap = new Map<string, string>();
+  const loadedDrawingSymbol = new Map<string, string>();
   let cloudApplyUntil = 0;
+
+  const getCells = () =>
+    typeof wsAny.cells === 'function' ? wsAny.cells() : wsAny.active ? [wsAny.active] : [];
 
   const onCloudSyncApplied = () => {
     cloudApplyUntil = Date.now() + 2000;
+    for (const cell of getCells()) {
+      const sym = resolveCellSymbol(cell);
+      if (sym) loadedDrawingSymbol.set(cell.id, sym);
+    }
   };
   if (typeof window !== 'undefined') {
     window.addEventListener(CLOUD_SYNC_APPLIED_EVENT, onCloudSyncApplied);
@@ -112,9 +130,9 @@ export function installSymbolDrawingsVault(ws: VelaWorkspace, persistKey: string
     if (!cell?.chart || hookedCharts.has(cell.chart)) return;
     hookedCharts.add(cell.chart);
 
-    const initSym = normalizeSymbolKey(cell.chart.symbol);
+    const initSym = resolveCellSymbol(cell);
     if (initSym) {
-      cellSymbolMap.set(cell.id, initSym);
+      loadedDrawingSymbol.set(cell.id, initSym);
       const initDoc = normalizeDrawingsDoc(cell.chart.drawings?.toJSON?.());
       const vault = readVault(vaultKey);
       if (initDoc.drawings.length > 0 || !(initSym in vault.bySymbol)) {
@@ -126,9 +144,10 @@ export function installSymbolDrawingsVault(ws: VelaWorkspace, persistKey: string
     const onDrawingMutated = (payload?: Record<string, unknown>) => {
       if (swappingCells.has(cell.id) || Date.now() < cloudApplyUntil) return;
       if (payload?.cause === 'load') return;
-      const curSym = normalizeSymbolKey(cell.chart.symbol) || cellSymbolMap.get(cell.id) || '';
-      if (curSym) {
-        saveCellSymbolDoc(cell, curSym, true);
+      // Always persist under the symbol whose drawing document is actually loaded.
+      const loadedSym = loadedDrawingSymbol.get(cell.id) || resolveCellSymbol(cell);
+      if (loadedSym) {
+        saveCellSymbolDoc(cell, loadedSym, true);
       }
     };
 
@@ -138,45 +157,42 @@ export function installSymbolDrawingsVault(ws: VelaWorkspace, persistKey: string
     }
 
     const uMarket = cell.chart.on?.('market:changed', (payload) => {
-      const prevObj = payload?.prev as { symbol?: string } | undefined;
-      const prevSym =
-        normalizeSymbolKey(prevObj?.symbol) || cellSymbolMap.get(cell.id) || '';
+      // Do NOT trust payload.prev.symbol: fast A -> B -> C switches can cancel B before
+      // B emits market:changed, leaving A's drawings still loaded inside the chart.
+      const prevLoadedSym = loadedDrawingSymbol.get(cell.id) || '';
       const nextSym = normalizeSymbolKey(
-        (typeof payload?.symbol === 'string' ? payload.symbol : undefined) || cell.chart.symbol
+        (typeof payload?.symbol === 'string' ? payload.symbol : undefined) || resolveCellSymbol(cell)
       );
       if (!nextSym) return;
-      if (prevSym === nextSym) {
-        cellSymbolMap.set(cell.id, nextSym);
-        return;
-      }
+      if (prevLoadedSym === nextSym) return;
 
       if (Date.now() < cloudApplyUntil) {
-        cellSymbolMap.set(cell.id, nextSym);
+        loadedDrawingSymbol.set(cell.id, nextSym);
         return;
       }
 
-      if (prevSym) {
-        saveCellSymbolDoc(cell, prevSym, false);
+      if (prevLoadedSym) {
+        saveCellSymbolDoc(cell, prevLoadedSym, false);
       }
       const vault = readVault(vaultKey);
       const nextDoc = vault.bySymbol[nextSym] ?? { version: 1, drawings: [] };
-      cellSymbolMap.set(cell.id, nextSym);
       if (cell.chart.drawings?.fromJSON) {
         swappingCells.add(cell.id);
         try {
           cell.chart.drawings.fromJSON(nextDoc);
+          loadedDrawingSymbol.set(cell.id, nextSym);
         } finally {
           swappingCells.delete(cell.id);
         }
+      } else {
+        loadedDrawingSymbol.set(cell.id, nextSym);
       }
     });
     if (typeof uMarket === 'function') unsubs.push(uMarket);
   };
 
   const scanCells = () => {
-    const cells =
-      typeof wsAny.cells === 'function' ? wsAny.cells() : wsAny.active ? [wsAny.active] : [];
-    for (const cell of cells) {
+    for (const cell of getCells()) {
       hookCell(cell);
     }
   };
@@ -184,6 +200,14 @@ export function installSymbolDrawingsVault(ws: VelaWorkspace, persistKey: string
   scanCells();
   const uCreated = wsAny.on?.('cell:created', scanCells);
   if (typeof uCreated === 'function') unsubs.push(uCreated);
+  const uDestroyed = wsAny.on?.('cell:destroyed', (payload) => {
+    const id = payload?.id || payload?.cell?.id;
+    if (id) {
+      loadedDrawingSymbol.delete(id);
+      swappingCells.delete(id);
+    }
+  });
+  if (typeof uDestroyed === 'function') unsubs.push(uDestroyed);
 
   return () => {
     for (const u of unsubs) {

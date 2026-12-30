@@ -31,22 +31,34 @@ static RENDER_PAUSED: AtomicBool = AtomicBool::new(false);
 static LAST_RELOAD_MS: AtomicU64 = AtomicU64::new(0);
 
 fn set_webview_render_paused(window: &WebviewWindow, paused: bool) {
-    let prev = RENDER_PAUSED.swap(paused, Ordering::AcqRel);
-    if prev == paused {
+    if RENDER_PAUSED.load(Ordering::Acquire) == paused {
         return;
     }
 
     #[cfg(target_os = "windows")]
     {
-        let _ = window.with_webview(move |platform_webview| unsafe {
-            let _ = platform_webview.controller().SetIsVisible(!paused);
+        let win_for_resume = window.clone();
+        let _ = window.with_webview(move |platform_webview| {
+            let ok = unsafe { platform_webview.controller().SetIsVisible(!paused).is_ok() };
+            if ok {
+                RENDER_PAUSED.store(paused, Ordering::Release);
+                if !paused {
+                    let _ = win_for_resume.eval(
+                        "requestAnimationFrame(function(){ window.dispatchEvent(new Event('resize')); });",
+                    );
+                }
+            }
         });
     }
 
-    if !paused {
-        let _ = window.eval(
-            "requestAnimationFrame(function(){ window.dispatchEvent(new Event('resize')); });",
-        );
+    #[cfg(not(target_os = "windows"))]
+    {
+        RENDER_PAUSED.store(paused, Ordering::Release);
+        if !paused {
+            let _ = window.eval(
+                "requestAnimationFrame(function(){ window.dispatchEvent(new Event('resize')); });",
+            );
+        }
     }
 }
 
@@ -505,7 +517,7 @@ fn main() {
             导致系统阻止访问 %LOCALAPPDATA% 并引发 WebView2 闪退。\n\n\
             解决方法：\n\
             1. 将 gzchart-desktop.exe 复制到工作区外的普通目录（如 D:\\Apps\\GZchart\\）后运行；\n\
-            2. 或运行安装包 GZchart_1.0.2_x64-setup.exe 安装后再启动。",
+            2. 或运行安装包 GZchart_1.0.3_x64-setup.exe 安装后再启动。",
             user_data_dir.display()
         );
         append_startup_log(&msg);

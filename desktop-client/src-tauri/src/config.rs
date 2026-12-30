@@ -69,13 +69,27 @@ pub fn webview2_user_data_dir() -> PathBuf {
     roaming_config_dir().join("WebView2")
 }
 
-fn read_config_file(path: &Path) -> Option<AppConfig> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut parsed: AppConfig = serde_json::from_str(&text).ok()?;
+enum ConfigReadError {
+    NotFound,
+    Invalid(String),
+}
+
+fn read_config_file(path: &Path) -> Result<AppConfig, ConfigReadError> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ConfigReadError::NotFound);
+        }
+        Err(err) => {
+            return Err(ConfigReadError::Invalid(format!("IO error: {err}")));
+        }
+    };
+    let mut parsed: AppConfig =
+        serde_json::from_str(&text).map_err(|err| ConfigReadError::Invalid(err.to_string()))?;
     if parsed.window_title.trim().is_empty() {
         parsed.window_title = DEFAULT_TITLE.to_string();
     }
-    Some(parsed)
+    Ok(parsed)
 }
 
 fn write_default_config(dir: &Path, cfg: &AppConfig) -> std::io::Result<PathBuf> {
@@ -87,10 +101,12 @@ fn write_default_config(dir: &Path, cfg: &AppConfig) -> std::io::Result<PathBuf>
 }
 
 pub fn load_or_create_config_in_dirs(exe_dir: Option<&Path>, roaming_dir: &Path) -> LoadedConfig {
+    let mut invalid_config_dir: Option<PathBuf> = None;
+
     if let Some(dir) = exe_dir {
         let exe_cfg_path = dir.join(CONFIG_FILE_NAME);
-        if exe_cfg_path.is_file() {
-            if let Some(cfg) = read_config_file(&exe_cfg_path) {
+        match read_config_file(&exe_cfg_path) {
+            Ok(cfg) => {
                 let target_url = normalize_target_url(&cfg.url);
                 return LoadedConfig {
                     config: cfg,
@@ -98,12 +114,20 @@ pub fn load_or_create_config_in_dirs(exe_dir: Option<&Path>, roaming_dir: &Path)
                     config_dir: dir.to_path_buf(),
                 };
             }
+            Err(ConfigReadError::NotFound) => {}
+            Err(ConfigReadError::Invalid(msg)) => {
+                eprintln!(
+                    "[GZchart] Failed to parse {}: {msg} (preserving file)",
+                    exe_cfg_path.display()
+                );
+                invalid_config_dir = Some(dir.to_path_buf());
+            }
         }
     }
 
     let roaming_cfg_path = roaming_dir.join(CONFIG_FILE_NAME);
-    if roaming_cfg_path.is_file() {
-        if let Some(cfg) = read_config_file(&roaming_cfg_path) {
+    match read_config_file(&roaming_cfg_path) {
+        Ok(cfg) => {
             let target_url = normalize_target_url(&cfg.url);
             return LoadedConfig {
                 config: cfg,
@@ -111,9 +135,26 @@ pub fn load_or_create_config_in_dirs(exe_dir: Option<&Path>, roaming_dir: &Path)
                 config_dir: roaming_dir.to_path_buf(),
             };
         }
+        Err(ConfigReadError::NotFound) => {}
+        Err(ConfigReadError::Invalid(msg)) => {
+            eprintln!(
+                "[GZchart] Failed to parse {}: {msg} (preserving file)",
+                roaming_cfg_path.display()
+            );
+            invalid_config_dir.get_or_insert_with(|| roaming_dir.to_path_buf());
+        }
     }
 
     let defaults = AppConfig::default();
+    let target_url = normalize_target_url(&defaults.url);
+    if let Some(dir) = invalid_config_dir {
+        return LoadedConfig {
+            config: defaults,
+            target_url,
+            config_dir: dir,
+        };
+    }
+
     let config_dir = if let Some(dir) = exe_dir {
         write_default_config(dir, &defaults)
             .or_else(|_| write_default_config(roaming_dir, &defaults))
@@ -122,7 +163,6 @@ pub fn load_or_create_config_in_dirs(exe_dir: Option<&Path>, roaming_dir: &Path)
         write_default_config(roaming_dir, &defaults).unwrap_or_else(|_| roaming_dir.to_path_buf())
     };
 
-    let target_url = normalize_target_url(&defaults.url);
     LoadedConfig {
         config: defaults,
         target_url,
@@ -207,5 +247,39 @@ mod tests {
             normalize_target_url("http://127.0.0.1:3001").as_str(),
             "http://127.0.0.1:3001/"
         );
+    }
+
+    #[test]
+    fn preserves_corrupt_config_without_overwriting() {
+        let exe_dir = temp_dir("corrupt-exe");
+        let roaming_dir = temp_dir("corrupt-roaming");
+        let bad_exe = "{not valid json!!!";
+        fs::write(exe_dir.join(CONFIG_FILE_NAME), bad_exe).unwrap();
+
+        let loaded = load_or_create_config_in_dirs(Some(&exe_dir), &roaming_dir);
+        assert_eq!(loaded.config.url, DEFAULT_URL);
+        assert_eq!(loaded.config_dir, exe_dir);
+        assert_eq!(
+            fs::read_to_string(exe_dir.join(CONFIG_FILE_NAME)).unwrap(),
+            bad_exe
+        );
+        assert!(!roaming_dir.join(CONFIG_FILE_NAME).exists());
+
+        let _ = fs::remove_dir_all(exe_dir);
+
+        let empty_exe = temp_dir("corrupt-empty-exe");
+        let bad_roaming = r#"{"url": 12345}"#;
+        fs::write(roaming_dir.join(CONFIG_FILE_NAME), bad_roaming).unwrap();
+        let loaded2 = load_or_create_config_in_dirs(Some(&empty_exe), &roaming_dir);
+        assert_eq!(loaded2.config.url, DEFAULT_URL);
+        assert_eq!(loaded2.config_dir, roaming_dir);
+        assert_eq!(
+            fs::read_to_string(roaming_dir.join(CONFIG_FILE_NAME)).unwrap(),
+            bad_roaming
+        );
+        assert!(!empty_exe.join(CONFIG_FILE_NAME).exists());
+
+        let _ = fs::remove_dir_all(empty_exe);
+        let _ = fs::remove_dir_all(roaming_dir);
     }
 }

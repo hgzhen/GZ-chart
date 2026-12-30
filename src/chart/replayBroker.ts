@@ -435,11 +435,11 @@ class ReplayBrokerStore {
       }
       return { ok: true, qty: calc };
     }
-    const qty = explicitQty ?? this.config.defaultQty;
+    const qty = round4(explicitQty ?? this.config.defaultQty);
     if (!Number.isFinite(qty) || qty <= 0) {
       return { ok: false, error: '下单数量必须大于 0。' };
     }
-    return { ok: true, qty: round4(qty) };
+    return { ok: true, qty };
   }
 
   placeMarketOrder(params: {
@@ -799,11 +799,11 @@ class ReplayBrokerStore {
     if (!Number.isFinite(exitPrice) || exitPrice <= 0) {
       return { ok: false, error: '价格无效。' };
     }
-    if (!Number.isFinite(closeQty) || closeQty <= 0) {
+    const actualCloseQty = round4(closeQty);
+    if (!Number.isFinite(actualCloseQty) || actualCloseQty <= 0) {
       return { ok: false, error: '减仓数量必须大于 0。' };
     }
 
-    const actualCloseQty = round4(closeQty);
     const remainQty = round4(pos.qty - actualCloseQty);
     if (actualCloseQty >= pos.qty - 1e-8 || remainQty <= 0) {
       this.positions = this.positions.filter((p) => p.id !== id);

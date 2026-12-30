@@ -596,11 +596,11 @@ export class PaperBrokerStore {
       }
       return { ok: true, qty: calc };
     }
-    const qty = explicitQty ?? this.config.defaultQty;
+    const qty = round4(explicitQty ?? this.config.defaultQty);
     if (!Number.isFinite(qty) || qty <= 0) {
       return { ok: false, error: '下单数量必须大于 0。' };
     }
-    return { ok: true, qty: round4(qty) };
+    return { ok: true, qty };
   }
 
   openMarketPosition(params: {
@@ -784,27 +784,36 @@ export class PaperBrokerStore {
         continue;
       }
 
-      // Skip bars strictly earlier than order creation time (for catch-up safety)
-      if (bar.time < order.createdAt - 60_000) {
+      // Skip bars that ended at or before order creation time (for catch-up safety)
+      if (bar.time + 60_000 <= order.createdAt) {
         remainingPending.push(order);
         continue;
       }
 
+      const isMidBarCreation = bar.time < order.createdAt;
+      if (isMidBarCreation && opts.isCatchup) {
+        remainingPending.push(order);
+        continue;
+      }
+      const effOpen = isMidBarCreation ? bar.close : bar.open;
+      const effHigh = isMidBarCreation ? bar.close : bar.high;
+      const effLow = isMidBarCreation ? bar.close : bar.low;
+
       let rawFillPrice: number | null = null;
-      if (order.side === 'long' && order.orderType === 'limit' && bar.low <= order.price) {
+      if (order.side === 'long' && order.orderType === 'limit' && effLow <= order.price) {
         // Limit executes at exact limit price (or better open)
-        rawFillPrice = bar.open <= order.price ? bar.open : order.price;
-      } else if (order.side === 'long' && order.orderType === 'stop' && bar.high >= order.price) {
+        rawFillPrice = effOpen <= order.price ? effOpen : order.price;
+      } else if (order.side === 'long' && order.orderType === 'stop' && effHigh >= order.price) {
         rawFillPrice = applyPaperSlippage(
-          Math.max(bar.open, order.price),
+          Math.max(effOpen, order.price),
           'buy',
           this.config.slippageBps
         );
-      } else if (order.side === 'short' && order.orderType === 'limit' && bar.high >= order.price) {
-        rawFillPrice = bar.open >= order.price ? bar.open : order.price;
-      } else if (order.side === 'short' && order.orderType === 'stop' && bar.low <= order.price) {
+      } else if (order.side === 'short' && order.orderType === 'limit' && effHigh >= order.price) {
+        rawFillPrice = effOpen >= order.price ? effOpen : order.price;
+      } else if (order.side === 'short' && order.orderType === 'stop' && effLow <= order.price) {
         rawFillPrice = applyPaperSlippage(
-          Math.min(bar.open, order.price),
+          Math.min(effOpen, order.price),
           'sell',
           this.config.slippageBps
         );
@@ -831,7 +840,7 @@ export class PaperBrokerStore {
           side: order.side,
           qty: order.qty,
           entryPrice: rawFillPrice,
-          entryTime: bar.time,
+          entryTime: isMidBarCreation ? Math.max(order.createdAt, bar.time + 1) : bar.time,
           sl: order.sl,
           tp: order.tp,
           note: order.note,
@@ -861,24 +870,44 @@ export class PaperBrokerStore {
         continue;
       }
 
+      // Skip bars that ended at or before position entry time
+      if (bar.time + 60_000 <= pos.entryTime) {
+        stillOpen.push(pos);
+        continue;
+      }
+
+      const isMidBarEntry = bar.time < pos.entryTime;
+      if (isMidBarEntry && opts.isCatchup) {
+        stillOpen.push(pos);
+        continue;
+      }
+
       const updatedPos: PaperPosition = {
         ...pos,
         barsHeld: isNewBar && preexistingIds.has(pos.id) ? pos.barsHeld + 1 : pos.barsHeld,
       };
 
+      const effOpen = isMidBarEntry
+        ? bar.close
+        : !preexistingIds.has(pos.id)
+          ? pos.entryPrice
+          : bar.open;
+      const effHigh = isMidBarEntry ? bar.close : bar.high;
+      const effLow = isMidBarEntry ? bar.close : bar.low;
+
       const sl = updatedPos.sl;
       const tp = updatedPos.tp;
       const slHit =
         sl !== undefined &&
-        (updatedPos.side === 'long' ? bar.low <= sl : bar.high >= sl);
+        (updatedPos.side === 'long' ? effLow <= sl : effHigh >= sl);
       const tpHit =
         tp !== undefined &&
-        (updatedPos.side === 'long' ? bar.high >= tp : bar.low <= tp);
+        (updatedPos.side === 'long' ? effHigh >= tp : effLow <= tp);
 
       // Conservative fill order: if both SL and TP are touched in the same bar, assume SL triggers first
       if (slHit && sl !== undefined) {
         const baseExit =
-          updatedPos.side === 'long' ? Math.min(bar.open, sl) : Math.max(bar.open, sl);
+          updatedPos.side === 'long' ? Math.min(effOpen, sl) : Math.max(effOpen, sl);
         const exitPrice = applyPaperSlippage(
           baseExit,
           updatedPos.side === 'long' ? 'sell' : 'buy',
@@ -900,7 +929,7 @@ export class PaperBrokerStore {
       } else if (tpHit && tp !== undefined) {
         // TP limit executes at exact TP (or better open)
         const exitPrice =
-          updatedPos.side === 'long' ? Math.max(bar.open, tp) : Math.min(bar.open, tp);
+          updatedPos.side === 'long' ? Math.max(effOpen, tp) : Math.min(effOpen, tp);
         const closedTrade = this.recordClosedTrade(updatedPos, exitPrice, bar.time, 'TP');
         closed += 1;
         changed = true;
@@ -945,16 +974,11 @@ export class PaperBrokerStore {
     return { triggeredEvents: res.events };
   }
 
-  /**
-   * Replay missed historical bars after app reload / tab resume so pending orders & SL/TP trigger in order.
-   */
-  onCatchupBars(symbol: string, bars: readonly PaperBar[]): { filled: number; closed: number } {
+  getCatchupBaseline(symbol: string): number {
     const norm = normalizePaperSymbol(symbol);
-    if (!norm || !Array.isArray(bars) || bars.length === 0) {
-      return { filled: 0, closed: 0 };
-    }
-
+    if (!norm) return 0;
     const lastBarTime = this.lastBarTimeBySymbol[norm] ?? 0;
+    if (lastBarTime > 0) return lastBarTime;
     const minTradeTime = Math.min(
       ...this.positions
         .filter((p) => normalizePaperSymbol(p.symbol) === norm)
@@ -964,7 +988,26 @@ export class PaperBrokerStore {
         .map((o) => o.createdAt),
       Infinity
     );
-    const baseline = lastBarTime > 0 ? lastBarTime : Number.isFinite(minTradeTime) ? minTradeTime : 0;
+    return Number.isFinite(minTradeTime) ? minTradeTime : 0;
+  }
+
+  /**
+   * Replay missed historical bars after app reload / tab resume so pending orders & SL/TP trigger in order.
+   */
+  onCatchupBars(
+    symbol: string,
+    bars: readonly PaperBar[],
+    explicitBaseline?: number
+  ): { filled: number; closed: number } {
+    const norm = normalizePaperSymbol(symbol);
+    if (!norm || !Array.isArray(bars) || bars.length === 0) {
+      return { filled: 0, closed: 0 };
+    }
+
+    const baseline =
+      explicitBaseline !== undefined && Number.isFinite(explicitBaseline)
+        ? explicitBaseline
+        : this.getCatchupBaseline(norm);
 
     const sorted = bars
       .filter((b) => b && Number.isFinite(b.time) && Number.isFinite(b.close) && b.time > baseline)
@@ -1167,7 +1210,8 @@ export class PaperBrokerStore {
     if (!Number.isFinite(exitPrice) || exitPrice <= 0) {
       return { ok: false, error: '价格无效。' };
     }
-    if (!Number.isFinite(closeQty) || closeQty <= 0) {
+    const actualCloseQty = round4(closeQty);
+    if (!Number.isFinite(actualCloseQty) || actualCloseQty <= 0) {
       return { ok: false, error: '减仓数量必须大于 0。' };
     }
 
@@ -1177,7 +1221,6 @@ export class PaperBrokerStore {
       this.config.slippageBps
     );
 
-    const actualCloseQty = round4(closeQty);
     const remainQty = round4(pos.qty - actualCloseQty);
     if (actualCloseQty >= pos.qty - 1e-8 || remainQty <= 0) {
       this.positions = this.positions.filter((p) => p.id !== id);

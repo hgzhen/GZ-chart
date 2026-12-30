@@ -37,9 +37,10 @@
 - 通过 **SSE（`/api/sync/events`）** 实现毫秒级实时静默跨设备同步（覆盖工作区、自选、画线、指标、模板、自定义周期与回放存档），支持视图保护与一键「撤销」。
 - 服务端 24 小时常驻监听价格条件（高于 / 低于 / 上穿 / 下穿），可选接入**微信公众平台测试号**发送带图表直达链接的模板推送。
 
-### 5. Windows 轻量化桌面客户端（`V1.02`）
+### 5. Windows 轻量化桌面客户端（`V1.03`）
 - **Rust + Tauri v2** 纯原生轻量外壳，远程直连模式加载自托管服务，天然同源继承 Cookie、WebSocket 与 SSE 长连接。
 - **TradingView 风格一体化自定义标题栏**：隐藏系统原生边框，将刷新、最小化、最大化、关闭无缝融入 `34px` 顶部工作区栏并自适应暗/亮主题；顶栏收起与断网页面自动提供紧凑拖拽胶囊，支持 Win11 边缘缩放与 Aero Snap 分屏。
+- **稳定性与零开销修复（`V1.03`）**：修复自定义标题栏最大化图标 `MutationObserver` 空转重绘循环、修复 WebView2 后台渲染暂停状态在 `SetIsVisible` 失败时无法重试的问题，并保护损坏的 `config.json` 不被默认配置覆盖。
 - **可靠刷新修复（`V1.02`）**：修复 WebView2 `AcceleratorKeyPressed` 回调内同步调用 `Reload()` 的重入问题，支持 `F5` / `Ctrl + F5` / `Shift + F5` / `Ctrl + R` / `Ctrl + Shift + R` 主线程异步防抖刷新，并新增标题栏刷新按钮与 DOM `keydown` 兜底。
 - **后台零/低 GPU 省电挂机**：藏入系统托盘或最小化时自动调用 WebView2 `SetIsVisible(false)` 暂停显卡 3D 渲染与重绘帧，同时保留定时器、WebSocket/SSE、价格警报与警报音效不断线，按 `Alt + Q` 或点击托盘秒切回并自动补齐最新帧。
 - **免重编外部配置**：通过同级 `config.json` 可随时切换服务地址、置顶、托盘行为与标题栏模式。
@@ -58,7 +59,7 @@
 ├── server/                      # Node.js 后端源码（Binance / cTrader / Auth / Sync / Alert）
 ├── public/                      # 静态资源与 GZ 品牌图标
 ├── desktop-client/              # Rust + Tauri v2 Windows 桌面客户端源码与打包产物
-│   ├── releases/V1.02/          # 预打包的 Windows NSIS 安装包 (GZchart_1.0.2_x64-setup.exe)
+│   ├── releases/V1.03/          # 预打包的 Windows NSIS 安装包 (GZchart_1.0.3_x64-setup.exe)
 │   └── src-tauri/               # Tauri 主工程（Rust 宿主、自定义标题栏脚本、图标与配置）
 ├── Dockerfile                   # 多阶段构建 Docker 镜像
 ├── Dockerfile.prebuilt          # 低内存 VPS 使用本地预构建 dist/ 的轻量镜像
@@ -140,7 +141,7 @@ docker build -f Dockerfile.prebuilt -t gzchart:latest .
 
 仓库内已随版本归档安装包，可下载直接运行：
 
-- 最新版 `V1.02`：[desktop-client/releases/V1.02/GZchart_1.0.2_x64-setup.exe](desktop-client/releases/V1.02/GZchart_1.0.2_x64-setup.exe)
+- 最新版 `V1.03`：[desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe](desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe)
 - 历史版本 `V1.01`：[desktop-client/releases/V1.01/GZchart_1.0.1_x64-setup.exe](desktop-client/releases/V1.01/GZchart_1.0.1_x64-setup.exe)
 - 历史版本 `V1.0.0`：[desktop-client/releases/V1.0.0/GZchart_1.0.0_x64-setup.exe](desktop-client/releases/V1.0.0/GZchart_1.0.0_x64-setup.exe)
 

@@ -1332,398 +1332,508 @@ export async function handleAgentRoute(req, res, pathname, parsedUrl, readJsonBo
 
   if (pathname === '/api/agent/paper/order' && req.method === 'POST') {
     const body = await readJsonBody(req, 128 * 1024);
-    const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
-    const symbol = normalizeSymbol(body?.symbol || wsCtx.chart.symbol);
-    const side = body?.side === 'short' ? 'short' : body?.side === 'long' ? 'long' : null;
-    if (!symbol || !side) {
-      sendAgentJson(res, 400, { error: '请提供有效 symbol 与 side ("long" | "short")' });
-      return true;
-    }
+    const fetchedPrices = new Map();
+    const getCachedLatestPrice = async (sym) => {
+      if (fetchedPrices.has(sym)) return fetchedPrices.get(sym);
+      const val =
+        typeof helpers.fetchLatestPrice === 'function'
+          ? await helpers.fetchLatestPrice(sym).catch(() => undefined)
+          : undefined;
+      fetchedPrices.set(sym, val);
+      return val;
+    };
 
-    const snap = loadPaperState(wsCtx.storage);
-    const metrics = computePaperMetrics(snap);
-    const sl = typeof body?.sl === 'number' && Number.isFinite(body.sl) ? body.sl : undefined;
-    const tp = typeof body?.tp === 'number' && Number.isFinite(body.tp) ? body.tp : undefined;
-
-    let marketPrice =
-      typeof body?.currentPrice === 'number' && body.currentPrice > 0
-        ? body.currentPrice
-        : snap.lastMarkPriceBySymbol[symbol];
-    if ((!marketPrice || marketPrice <= 0) && typeof helpers.fetchLatestPrice === 'function') {
-      marketPrice = await helpers.fetchLatestPrice(symbol).catch(() => undefined);
-    }
-
-    const isPending = body?.orderType === 'pending' || body?.orderType === 'limit' || body?.orderType === 'stop';
-    if (isPending) {
-      const triggerPrice = Number(body?.price);
-      if (!Number.isFinite(triggerPrice) || triggerPrice <= 0) {
-        sendAgentJson(res, 400, { error: '条件挂单必须提供有效的 trigger price' });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const syncRec = readUserSyncRecord(user.id);
+      const wsCtx = getWorkspaceContext(syncRec.state);
+      const symbol = normalizeSymbol(body?.symbol || wsCtx.chart.symbol);
+      const side = body?.side === 'short' ? 'short' : body?.side === 'long' ? 'long' : null;
+      if (!symbol || !side) {
+        sendAgentJson(res, 400, { error: '请提供有效 symbol 与 side ("long" | "short")' });
         return true;
       }
-      const slTpErr = validatePaperSlTp(side, triggerPrice, sl, tp);
+
+      const snap = loadPaperState(wsCtx.storage);
+      const metrics = computePaperMetrics(snap);
+      const sl = typeof body?.sl === 'number' && Number.isFinite(body.sl) ? body.sl : undefined;
+      const tp = typeof body?.tp === 'number' && Number.isFinite(body.tp) ? body.tp : undefined;
+
+      let marketPrice =
+        typeof body?.currentPrice === 'number' && body.currentPrice > 0
+          ? body.currentPrice
+          : snap.lastMarkPriceBySymbol[symbol];
+      if (!marketPrice || marketPrice <= 0) {
+        marketPrice = await getCachedLatestPrice(symbol);
+      }
+
+      const isPending = body?.orderType === 'pending' || body?.orderType === 'limit' || body?.orderType === 'stop';
+      if (isPending) {
+        const triggerPrice = Number(body?.price);
+        if (!Number.isFinite(triggerPrice) || triggerPrice <= 0) {
+          sendAgentJson(res, 400, { error: '条件挂单必须提供有效的 trigger price' });
+          return true;
+        }
+        const slTpErr = validatePaperSlTp(side, triggerPrice, sl, tp);
+        if (slTpErr) {
+          sendAgentJson(res, 400, { error: slTpErr });
+          return true;
+        }
+        const refCurr = marketPrice && marketPrice > 0 ? marketPrice : triggerPrice;
+        const qty =
+          typeof body?.qty === 'number' && body.qty > 0
+            ? round4(body.qty)
+            : body?.riskPct > 0 && sl !== undefined && Math.abs(triggerPrice - sl) > 0
+              ? round4((metrics.equity * (body.riskPct / 100)) / Math.abs(triggerPrice - sl))
+              : snap.config.defaultQty;
+        if (!Number.isFinite(qty) || qty <= 0) {
+          sendAgentJson(res, 400, { error: '下单数量无效' });
+          return true;
+        }
+        const requiredMargin = (qty * triggerPrice) / metrics.leverage;
+        if (requiredMargin > metrics.freeMargin + 1e-6) {
+          sendAgentJson(res, 400, {
+            error: `保证金不足：需要 $${requiredMargin.toFixed(2)}，可用 $${Math.max(0, metrics.freeMargin).toFixed(2)}`,
+          });
+          return true;
+        }
+        const orderType =
+          side === 'long'
+            ? triggerPrice <= refCurr
+              ? 'limit'
+              : 'stop'
+            : triggerPrice >= refCurr
+              ? 'limit'
+              : 'stop';
+        const order = {
+          id: makeId('pord'),
+          symbol,
+          side,
+          orderType,
+          price: triggerPrice,
+          qty,
+          sl,
+          tp,
+          createdAt: Date.now(),
+          note: typeof body?.note === 'string' ? body.note : 'Agent 下单',
+        };
+        snap.pendingOrders.push(order);
+        if (refCurr > 0) snap.lastMarkPriceBySymbol[symbol] = refCurr;
+        wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+        let committed;
+        try {
+          committed = commitUserSyncState(user.id, syncRec.state, {
+            deviceId: 'agent-mcp',
+            expectedRevision: syncRec.revision,
+          });
+        } catch (err) {
+          if (err?.code === 'SYNC_CONFLICT' && attempt < 2) continue;
+          if (err?.code === 'SYNC_CONFLICT') {
+            sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
+            return true;
+          }
+          throw err;
+        }
+        let wechatMeta = {};
+        if (body?.notifyWechat === true) {
+          const msgParts = [
+            `类型: ${orderType.toUpperCase()} 条件挂单`,
+            `数量: ${qty}`,
+            `SL: ${sl ?? '未设'} | TP: ${tp ?? '未设'}`,
+            order.note ? `备注: ${order.note}` : '',
+          ].filter(Boolean);
+          wechatMeta = await trySendPaperWechatNotice(
+            user,
+            {
+              symbol,
+              timeframe: wsCtx.chart.timeframe,
+              title: side === 'long' ? '模拟挂单 · 多单已挂' : '模拟挂单 · 空单已挂',
+              priceText: String(triggerPrice),
+              message: msgParts.join(' | '),
+            },
+            helpers
+          );
+        }
+        sendAgentJson(res, 200, { ok: true, revision: committed.revision, order, ...wechatMeta });
+        return true;
+      }
+
+      const basePrice = typeof body?.price === 'number' && body.price > 0 ? body.price : marketPrice;
+      if (!basePrice || !Number.isFinite(basePrice) || basePrice <= 0) {
+        sendAgentJson(res, 400, { error: `无法获取 ${symbol} 当前市价，请显式传入 price` });
+        return true;
+      }
+      const execPrice = applyPaperSlippage(basePrice, side === 'long' ? 'buy' : 'sell', snap.config.slippageBps);
+      const slTpErr = validatePaperSlTp(side, execPrice, sl, tp);
       if (slTpErr) {
         sendAgentJson(res, 400, { error: slTpErr });
         return true;
       }
-      const refCurr = marketPrice && marketPrice > 0 ? marketPrice : triggerPrice;
       const qty =
         typeof body?.qty === 'number' && body.qty > 0
           ? round4(body.qty)
-          : body?.riskPct > 0 && sl !== undefined && Math.abs(triggerPrice - sl) > 0
-            ? round4((metrics.equity * (body.riskPct / 100)) / Math.abs(triggerPrice - sl))
+          : body?.riskPct > 0 && sl !== undefined && Math.abs(execPrice - sl) > 0
+            ? round4((metrics.equity * (body.riskPct / 100)) / Math.abs(execPrice - sl))
             : snap.config.defaultQty;
       if (!Number.isFinite(qty) || qty <= 0) {
         sendAgentJson(res, 400, { error: '下单数量无效' });
         return true;
       }
-      const requiredMargin = (qty * triggerPrice) / metrics.leverage;
+      const requiredMargin = (qty * execPrice) / metrics.leverage;
       if (requiredMargin > metrics.freeMargin + 1e-6) {
         sendAgentJson(res, 400, {
           error: `保证金不足：需要 $${requiredMargin.toFixed(2)}，可用 $${Math.max(0, metrics.freeMargin).toFixed(2)}`,
         });
         return true;
       }
-      const orderType =
-        side === 'long'
-          ? triggerPrice <= refCurr
-            ? 'limit'
-            : 'stop'
-          : triggerPrice >= refCurr
-            ? 'limit'
-            : 'stop';
-      const order = {
-        id: makeId('pord'),
+      const entryFee = execPrice * qty * (metrics.feeRate / 100);
+      const initialRisk = sl !== undefined ? Math.abs(execPrice - sl) * qty : undefined;
+      snap.balance -= entryFee;
+      const nowTime = Date.now();
+      const pos = {
+        id: makeId('ppos'),
         symbol,
         side,
-        orderType,
-        price: triggerPrice,
         qty,
+        originalQty: qty,
+        entryPrice: execPrice,
+        entryTime: nowTime,
         sl,
         tp,
-        createdAt: Date.now(),
-        note: typeof body?.note === 'string' ? body.note : 'Agent 下单',
+        initialRisk,
+        originalInitialRisk: initialRisk,
+        entryFee,
+        barsHeld: 0,
+        note: typeof body?.note === 'string' ? body.note : 'Agent 市价下单',
       };
-      snap.pendingOrders.push(order);
-      if (refCurr > 0) snap.lastMarkPriceBySymbol[symbol] = refCurr;
+      snap.positions.push(pos);
+      snap.lastMarkPriceBySymbol[symbol] = basePrice;
+      snap.lastBarTimeBySymbol[symbol] = Math.max(snap.lastBarTimeBySymbol[symbol] || 0, nowTime);
       wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
-      const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+      let committed;
+      try {
+        committed = commitUserSyncState(user.id, syncRec.state, {
+          deviceId: 'agent-mcp',
+          expectedRevision: syncRec.revision,
+        });
+      } catch (err) {
+        if (err?.code === 'SYNC_CONFLICT' && attempt < 2) continue;
+        if (err?.code === 'SYNC_CONFLICT') {
+          sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
+          return true;
+        }
+        throw err;
+      }
       let wechatMeta = {};
       if (body?.notifyWechat === true) {
         const msgParts = [
-          `类型: ${orderType.toUpperCase()} 条件挂单`,
+          `成交价: ${execPrice}`,
           `数量: ${qty}`,
           `SL: ${sl ?? '未设'} | TP: ${tp ?? '未设'}`,
-          order.note ? `备注: ${order.note}` : '',
+          pos.note ? `备注: ${pos.note}` : '',
         ].filter(Boolean);
         wechatMeta = await trySendPaperWechatNotice(
           user,
           {
             symbol,
             timeframe: wsCtx.chart.timeframe,
-            title: side === 'long' ? '模拟挂单 · 多单已挂' : '模拟挂单 · 空单已挂',
-            priceText: String(triggerPrice),
+            title: side === 'long' ? '模拟开仓 · 多单成交' : '模拟开仓 · 空单成交',
+            priceText: String(execPrice),
             message: msgParts.join(' | '),
           },
           helpers
         );
       }
-      sendAgentJson(res, 200, { ok: true, revision: committed.revision, order, ...wechatMeta });
+      sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos, ...wechatMeta });
       return true;
     }
-
-    const basePrice = typeof body?.price === 'number' && body.price > 0 ? body.price : marketPrice;
-    if (!basePrice || !Number.isFinite(basePrice) || basePrice <= 0) {
-      sendAgentJson(res, 400, { error: `无法获取 ${symbol} 当前市价，请显式传入 price` });
-      return true;
-    }
-    const execPrice = applyPaperSlippage(basePrice, side === 'long' ? 'buy' : 'sell', snap.config.slippageBps);
-    const slTpErr = validatePaperSlTp(side, execPrice, sl, tp);
-    if (slTpErr) {
-      sendAgentJson(res, 400, { error: slTpErr });
-      return true;
-    }
-    const qty =
-      typeof body?.qty === 'number' && body.qty > 0
-        ? round4(body.qty)
-        : body?.riskPct > 0 && sl !== undefined && Math.abs(execPrice - sl) > 0
-          ? round4((metrics.equity * (body.riskPct / 100)) / Math.abs(execPrice - sl))
-          : snap.config.defaultQty;
-    if (!Number.isFinite(qty) || qty <= 0) {
-      sendAgentJson(res, 400, { error: '下单数量无效' });
-      return true;
-    }
-    const requiredMargin = (qty * execPrice) / metrics.leverage;
-    if (requiredMargin > metrics.freeMargin + 1e-6) {
-      sendAgentJson(res, 400, {
-        error: `保证金不足：需要 $${requiredMargin.toFixed(2)}，可用 $${Math.max(0, metrics.freeMargin).toFixed(2)}`,
-      });
-      return true;
-    }
-    const entryFee = execPrice * qty * (metrics.feeRate / 100);
-    const initialRisk = sl !== undefined ? Math.abs(execPrice - sl) * qty : undefined;
-    snap.balance -= entryFee;
-    const nowTime = Date.now();
-    const pos = {
-      id: makeId('ppos'),
-      symbol,
-      side,
-      qty,
-      originalQty: qty,
-      entryPrice: execPrice,
-      entryTime: nowTime,
-      sl,
-      tp,
-      initialRisk,
-      originalInitialRisk: initialRisk,
-      entryFee,
-      barsHeld: 0,
-      note: typeof body?.note === 'string' ? body.note : 'Agent 市价下单',
-    };
-    snap.positions.push(pos);
-    snap.lastMarkPriceBySymbol[symbol] = basePrice;
-    snap.lastBarTimeBySymbol[symbol] = Math.max(snap.lastBarTimeBySymbol[symbol] || 0, nowTime);
-    wsCtx.storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
-    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-    let wechatMeta = {};
-    if (body?.notifyWechat === true) {
-      const msgParts = [
-        `成交价: ${execPrice}`,
-        `数量: ${qty}`,
-        `SL: ${sl ?? '未设'} | TP: ${tp ?? '未设'}`,
-        pos.note ? `备注: ${pos.note}` : '',
-      ].filter(Boolean);
-      wechatMeta = await trySendPaperWechatNotice(
-        user,
-        {
-          symbol,
-          timeframe: wsCtx.chart.timeframe,
-          title: side === 'long' ? '模拟开仓 · 多单成交' : '模拟开仓 · 空单成交',
-          priceText: String(execPrice),
-          message: msgParts.join(' | '),
-        },
-        helpers
-      );
-    }
-    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos, ...wechatMeta });
+    sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
     return true;
   }
 
   if (pathname.startsWith('/api/agent/paper/position/') && req.method === 'PATCH') {
     const posId = decodeURIComponent(pathname.slice('/api/agent/paper/position/'.length)).trim();
     const body = await readJsonBody(req, 64 * 1024);
-    const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
-    const storage = wsCtx.storage;
-    const snap = loadPaperState(storage);
-    const idx = snap.positions.findIndex((p) => p.id === posId);
-    if (idx < 0) {
-      sendAgentJson(res, 404, { error: `未找到持仓 ${posId}` });
+    const fetchedPrices = new Map();
+    const getCachedLatestPrice = async (sym) => {
+      if (fetchedPrices.has(sym)) return fetchedPrices.get(sym);
+      const val =
+        typeof helpers.fetchLatestPrice === 'function'
+          ? await helpers.fetchLatestPrice(sym).catch(() => undefined)
+          : undefined;
+      fetchedPrices.set(sym, val);
+      return val;
+    };
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const syncRec = readUserSyncRecord(user.id);
+      const wsCtx = getWorkspaceContext(syncRec.state);
+      const storage = wsCtx.storage;
+      const snap = loadPaperState(storage);
+      const idx = snap.positions.findIndex((p) => p.id === posId);
+      if (idx < 0) {
+        sendAgentJson(res, 404, { error: `未找到持仓 ${posId}` });
+        return true;
+      }
+
+      const pos = { ...snap.positions[idx] };
+      const sym = normalizeSymbol(pos.symbol);
+      let mark = snap.lastMarkPriceBySymbol[sym];
+      if (!mark || mark <= 0) {
+        mark = await getCachedLatestPrice(sym);
+      }
+      const refPrice = mark && mark > 0 ? mark : pos.entryPrice;
+
+      if (body?.breakeven) {
+        const inProfit = pos.side === 'long' ? refPrice > pos.entryPrice : refPrice < pos.entryPrice;
+        if (!inProfit) {
+          sendAgentJson(res, 400, { error: '当前持仓未处于浮盈状态，无法移至保本' });
+          return true;
+        }
+        pos.sl = pos.entryPrice;
+      } else {
+        const nextSl = body?.sl === null ? undefined : typeof body?.sl === 'number' ? body.sl : pos.sl;
+        const nextTp = body?.tp === null ? undefined : typeof body?.tp === 'number' ? body.tp : pos.tp;
+        const err = validatePaperSlTp(pos.side, refPrice, nextSl, nextTp);
+        if (err) {
+          sendAgentJson(res, 400, { error: err });
+          return true;
+        }
+        pos.sl = nextSl;
+        pos.tp = nextTp;
+      }
+
+      snap.positions[idx] = pos;
+      storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+      let committed;
+      try {
+        committed = commitUserSyncState(user.id, syncRec.state, {
+          deviceId: 'agent-mcp',
+          expectedRevision: syncRec.revision,
+        });
+      } catch (err) {
+        if (err?.code === 'SYNC_CONFLICT' && attempt < 2) continue;
+        if (err?.code === 'SYNC_CONFLICT') {
+          sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
+          return true;
+        }
+        throw err;
+      }
+      let wechatMeta = {};
+      if (body?.notifyWechat === true) {
+        wechatMeta = await trySendPaperWechatNotice(
+          user,
+          {
+            symbol: sym,
+            timeframe: wsCtx.chart.timeframe,
+            title: body?.breakeven ? '仓位风控 · 已移至保本' : '仓位风控 · 已更新止盈止损',
+            priceText: String(refPrice),
+            message: `${pos.side === 'long' ? '多单' : '空单'} 开仓 ${pos.entryPrice} | 新 SL: ${pos.sl ?? '未设'} | 新 TP: ${pos.tp ?? '未设'}`,
+          },
+          helpers
+        );
+      }
+      sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos, ...wechatMeta });
       return true;
     }
-
-    const pos = { ...snap.positions[idx] };
-    const sym = normalizeSymbol(pos.symbol);
-    let mark = snap.lastMarkPriceBySymbol[sym];
-    if ((!mark || mark <= 0) && typeof helpers.fetchLatestPrice === 'function') {
-      mark = await helpers.fetchLatestPrice(sym).catch(() => undefined);
-    }
-    const refPrice = mark && mark > 0 ? mark : pos.entryPrice;
-
-    if (body?.breakeven) {
-      const inProfit = pos.side === 'long' ? refPrice > pos.entryPrice : refPrice < pos.entryPrice;
-      if (!inProfit) {
-        sendAgentJson(res, 400, { error: '当前持仓未处于浮盈状态，无法移至保本' });
-        return true;
-      }
-      pos.sl = pos.entryPrice;
-    } else {
-      const nextSl = body?.sl === null ? undefined : typeof body?.sl === 'number' ? body.sl : pos.sl;
-      const nextTp = body?.tp === null ? undefined : typeof body?.tp === 'number' ? body.tp : pos.tp;
-      const err = validatePaperSlTp(pos.side, refPrice, nextSl, nextTp);
-      if (err) {
-        sendAgentJson(res, 400, { error: err });
-        return true;
-      }
-      pos.sl = nextSl;
-      pos.tp = nextTp;
-    }
-
-    snap.positions[idx] = pos;
-    storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
-    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-    let wechatMeta = {};
-    if (body?.notifyWechat === true) {
-      wechatMeta = await trySendPaperWechatNotice(
-        user,
-        {
-          symbol: sym,
-          timeframe: wsCtx.chart.timeframe,
-          title: body?.breakeven ? '仓位风控 · 已移至保本' : '仓位风控 · 已更新止盈止损',
-          priceText: String(refPrice),
-          message: `${pos.side === 'long' ? '多单' : '空单'} 开仓 ${pos.entryPrice} | 新 SL: ${pos.sl ?? '未设'} | 新 TP: ${pos.tp ?? '未设'}`,
-        },
-        helpers
-      );
-    }
-    sendAgentJson(res, 200, { ok: true, revision: committed.revision, position: pos, ...wechatMeta });
+    sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
     return true;
   }
 
   if (pathname === '/api/agent/paper/close' && req.method === 'POST') {
     const body = await readJsonBody(req, 64 * 1024);
-    const syncRec = readUserSyncRecord(user.id);
-    const wsCtx = getWorkspaceContext(syncRec.state);
-    const storage = wsCtx.storage;
-    const snap = loadPaperState(storage);
-    const feeRate = Number(snap.config.feeRatePct) || 0;
-    const nowTime = Date.now();
-
-    const settlePosition = async (pos, reason, explicitPrice, partialQty) => {
-      const sym = normalizeSymbol(pos.symbol);
-      let rawPrice = explicitPrice ?? snap.lastMarkPriceBySymbol[sym];
-      if ((!rawPrice || rawPrice <= 0) && typeof helpers.fetchLatestPrice === 'function') {
-        rawPrice = await helpers.fetchLatestPrice(sym).catch(() => undefined);
-      }
-      const exitBase = rawPrice && rawPrice > 0 ? rawPrice : pos.entryPrice;
-      const execPrice = applyPaperSlippage(
-        exitBase,
-        pos.side === 'long' ? 'sell' : 'buy',
-        snap.config.slippageBps
-      );
-
-      const closeQty =
-        partialQty && partialQty > 0 && partialQty < pos.qty - 1e-8 ? round4(partialQty) : pos.qty;
-      const isPartial = closeQty < pos.qty - 1e-8;
-      const ratio = closeQty / pos.qty;
-      const usedEntryFee = pos.entryFee * ratio;
-      const diff = pos.side === 'long' ? execPrice - pos.entryPrice : pos.entryPrice - execPrice;
-      const grossPnl = diff * closeQty;
-      const exitFee = execPrice * closeQty * (feeRate / 100);
-      const totalFee = usedEntryFee + exitFee;
-      const netPnl = grossPnl - totalFee;
-      snap.balance += grossPnl - exitFee;
-      const notional = pos.entryPrice * closeQty;
-      const closedRisk = pos.initialRisk !== undefined ? pos.initialRisk * ratio : undefined;
-      const trade = {
-        id: makeId('ptrd'),
-        positionId: pos.id,
-        symbol: pos.symbol,
-        side: pos.side,
-        qty: closeQty,
-        entryPrice: pos.entryPrice,
-        exitPrice: execPrice,
-        entryTime: pos.entryTime,
-        exitTime: nowTime,
-        sl: pos.sl,
-        tp: pos.tp,
-        initialRisk: closedRisk,
-        grossPnl,
-        fee: totalFee,
-        netPnl,
-        returnPct: notional > 0 ? (netPnl / notional) * 100 : 0,
-        rMultiple: closedRisk && closedRisk > 0 ? netPnl / closedRisk : null,
-        barsHeld: pos.barsHeld || 0,
-        exitReason: isPartial ? 'Partial' : reason,
-        balanceAfter: snap.balance,
-      };
-      snap.closedTrades.push(trade);
-      return { trade, isPartial, remainQty: round4(pos.qty - closeQty), usedEntryFee, closedRisk };
+    const fetchedPrices = new Map();
+    const getCachedLatestPrice = async (sym) => {
+      if (fetchedPrices.has(sym)) return fetchedPrices.get(sym);
+      const val =
+        typeof helpers.fetchLatestPrice === 'function'
+          ? await helpers.fetchLatestPrice(sym).catch(() => undefined)
+          : undefined;
+      fetchedPrices.set(sym, val);
+      return val;
     };
 
-    if (body?.closeAll) {
-      const symFilter = body?.symbol ? normalizeSymbol(body.symbol) : null;
-      const remaining = [];
-      const closed = [];
-      for (const pos of snap.positions) {
-        if (symFilter && normalizeSymbol(pos.symbol) !== symFilter) {
-          remaining.push(pos);
-          continue;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const syncRec = readUserSyncRecord(user.id);
+      const wsCtx = getWorkspaceContext(syncRec.state);
+      const storage = wsCtx.storage;
+      const snap = loadPaperState(storage);
+      const feeRate = Number(snap.config.feeRatePct) || 0;
+      const nowTime = Date.now();
+
+      const settlePosition = async (pos, reason, explicitPrice, partialQty) => {
+        const sym = normalizeSymbol(pos.symbol);
+        let rawPrice = explicitPrice ?? snap.lastMarkPriceBySymbol[sym];
+        if (!rawPrice || rawPrice <= 0) {
+          rawPrice = await getCachedLatestPrice(sym);
         }
-        const resSettle = await settlePosition(pos, 'CloseAll', body?.price, null);
-        closed.push(resSettle.trade);
+        const exitBase = rawPrice && rawPrice > 0 ? rawPrice : pos.entryPrice;
+        const execPrice = applyPaperSlippage(
+          exitBase,
+          pos.side === 'long' ? 'sell' : 'buy',
+          snap.config.slippageBps
+        );
+
+        const closeQty =
+          partialQty && partialQty > 0 && partialQty < pos.qty - 1e-8 ? round4(partialQty) : pos.qty;
+        const isPartial = closeQty < pos.qty - 1e-8;
+        const ratio = closeQty / pos.qty;
+        const usedEntryFee = pos.entryFee * ratio;
+        const diff = pos.side === 'long' ? execPrice - pos.entryPrice : pos.entryPrice - execPrice;
+        const grossPnl = diff * closeQty;
+        const exitFee = execPrice * closeQty * (feeRate / 100);
+        const totalFee = usedEntryFee + exitFee;
+        const netPnl = grossPnl - totalFee;
+        snap.balance += grossPnl - exitFee;
+        const notional = pos.entryPrice * closeQty;
+        const closedRisk = pos.initialRisk !== undefined ? pos.initialRisk * ratio : undefined;
+        const trade = {
+          id: makeId('ptrd'),
+          positionId: pos.id,
+          symbol: pos.symbol,
+          side: pos.side,
+          qty: closeQty,
+          entryPrice: pos.entryPrice,
+          exitPrice: execPrice,
+          entryTime: pos.entryTime,
+          exitTime: nowTime,
+          sl: pos.sl,
+          tp: pos.tp,
+          initialRisk: closedRisk,
+          grossPnl,
+          fee: totalFee,
+          netPnl,
+          returnPct: notional > 0 ? (netPnl / notional) * 100 : 0,
+          rMultiple: closedRisk && closedRisk > 0 ? netPnl / closedRisk : null,
+          barsHeld: pos.barsHeld || 0,
+          exitReason: isPartial ? 'Partial' : reason,
+          balanceAfter: snap.balance,
+        };
+        snap.closedTrades.push(trade);
+        return { trade, isPartial, remainQty: round4(pos.qty - closeQty), usedEntryFee, closedRisk };
+      };
+
+      if (body?.closeAll) {
+        const symFilter = body?.symbol ? normalizeSymbol(body.symbol) : null;
+        const remaining = [];
+        const closed = [];
+        for (const pos of snap.positions) {
+          if (symFilter && normalizeSymbol(pos.symbol) !== symFilter) {
+            remaining.push(pos);
+            continue;
+          }
+          const resSettle = await settlePosition(pos, 'CloseAll', body?.price, null);
+          closed.push(resSettle.trade);
+        }
+        snap.positions = remaining;
+        storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
+        let committed;
+        try {
+          committed = commitUserSyncState(user.id, syncRec.state, {
+            deviceId: 'agent-mcp',
+            expectedRevision: syncRec.revision,
+          });
+        } catch (err) {
+          if (err?.code === 'SYNC_CONFLICT' && attempt < 2) continue;
+          if (err?.code === 'SYNC_CONFLICT') {
+            sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
+            return true;
+          }
+          throw err;
+        }
+        let wechatMeta = {};
+        if (body?.notifyWechat === true) {
+          if (closed.length === 0) {
+            wechatMeta = { wechatNotified: false, wechatError: '无符合条件的持仓可平' };
+          } else {
+            const totalNetPnl = closed.reduce((acc, t) => acc + (Number(t.netPnl) || 0), 0);
+            const pnlText = `${totalNetPnl >= 0 ? '+' : ''}$${totalNetPnl.toFixed(2)}`;
+            wechatMeta = await trySendPaperWechatNotice(
+              user,
+              {
+                symbol: symFilter || closed[0].symbol,
+                timeframe: wsCtx.chart.timeframe,
+                title: '模拟一键全平 · 已实现盈亏',
+                priceText: String(closed[0].exitPrice),
+                message: `平仓笔数: ${closed.length} | 总净盈亏: ${pnlText} | 账户余额: $${snap.balance.toFixed(2)}`,
+              },
+              helpers
+            );
+          }
+        }
+        sendAgentJson(res, 200, {
+          ok: true,
+          revision: committed.revision,
+          closedCount: closed.length,
+          closed,
+          ...wechatMeta,
+        });
+        return true;
       }
-      snap.positions = remaining;
+
+      const posId = String(body?.positionId || '').trim();
+      const idx = snap.positions.findIndex((p) => p.id === posId);
+      if (idx < 0) {
+        sendAgentJson(res, 404, { error: `未找到持仓 ${posId}` });
+        return true;
+      }
+      const targetPos = snap.positions[idx];
+      const reqQty = typeof body?.qty === 'number' && body.qty > 0 ? body.qty : null;
+      const settled = await settlePosition(targetPos, 'Manual', body?.price, reqQty);
+      if (settled.isPartial) {
+        snap.positions[idx] = {
+          ...targetPos,
+          qty: settled.remainQty,
+          originalQty: targetPos.originalQty ?? targetPos.qty,
+          entryFee: Math.max(0, targetPos.entryFee - settled.usedEntryFee),
+          initialRisk:
+            targetPos.initialRisk !== undefined
+              ? Math.max(0, targetPos.initialRisk - (settled.closedRisk ?? 0))
+              : undefined,
+        };
+      } else {
+        snap.positions = snap.positions.filter((p) => p.id !== posId);
+      }
       storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
-      const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
+      let committed;
+      try {
+        committed = commitUserSyncState(user.id, syncRec.state, {
+          deviceId: 'agent-mcp',
+          expectedRevision: syncRec.revision,
+        });
+      } catch (err) {
+        if (err?.code === 'SYNC_CONFLICT' && attempt < 2) continue;
+        if (err?.code === 'SYNC_CONFLICT') {
+          sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
+          return true;
+        }
+        throw err;
+      }
       let wechatMeta = {};
       if (body?.notifyWechat === true) {
-        if (closed.length === 0) {
-          wechatMeta = { wechatNotified: false, wechatError: '无符合条件的持仓可平' };
-        } else {
-          const totalNetPnl = closed.reduce((acc, t) => acc + (Number(t.netPnl) || 0), 0);
-          const pnlText = `${totalNetPnl >= 0 ? '+' : ''}$${totalNetPnl.toFixed(2)}`;
-          wechatMeta = await trySendPaperWechatNotice(
-            user,
-            {
-              symbol: symFilter || closed[0].symbol,
-              timeframe: wsCtx.chart.timeframe,
-              title: '模拟一键全平 · 已实现盈亏',
-              priceText: String(closed[0].exitPrice),
-              message: `平仓笔数: ${closed.length} | 总净盈亏: ${pnlText} | 账户余额: $${snap.balance.toFixed(2)}`,
-            },
-            helpers
-          );
-        }
+        const t = settled.trade;
+        const pnlText = `${t.netPnl >= 0 ? '+' : ''}$${t.netPnl.toFixed(2)}`;
+        wechatMeta = await trySendPaperWechatNotice(
+          user,
+          {
+            symbol: t.symbol,
+            timeframe: wsCtx.chart.timeframe,
+            title: settled.isPartial ? '模拟减仓 · 已实现盈亏' : '模拟平仓 · 已实现盈亏',
+            priceText: String(t.exitPrice),
+            message: `${t.side === 'long' ? '多单' : '空单'} 平仓价: ${t.exitPrice} | 数量: ${t.qty} | 净盈亏: ${pnlText} | 余额: $${snap.balance.toFixed(2)}`,
+          },
+          helpers
+        );
       }
       sendAgentJson(res, 200, {
         ok: true,
         revision: committed.revision,
-        closedCount: closed.length,
-        closed,
+        trade: settled.trade,
+        remainingPosition: settled.isPartial ? snap.positions[idx] : null,
         ...wechatMeta,
       });
       return true;
     }
-
-    const posId = String(body?.positionId || '').trim();
-    const idx = snap.positions.findIndex((p) => p.id === posId);
-    if (idx < 0) {
-      sendAgentJson(res, 404, { error: `未找到持仓 ${posId}` });
-      return true;
-    }
-    const targetPos = snap.positions[idx];
-    const reqQty = typeof body?.qty === 'number' && body.qty > 0 ? body.qty : null;
-    const settled = await settlePosition(targetPos, 'Manual', body?.price, reqQty);
-    if (settled.isPartial) {
-      snap.positions[idx] = {
-        ...targetPos,
-        qty: settled.remainQty,
-        originalQty: targetPos.originalQty ?? targetPos.qty,
-        entryFee: Math.max(0, targetPos.entryFee - settled.usedEntryFee),
-        initialRisk:
-          targetPos.initialRisk !== undefined
-            ? Math.max(0, targetPos.initialRisk - (settled.closedRisk ?? 0))
-            : undefined,
-      };
-    } else {
-      snap.positions = snap.positions.filter((p) => p.id !== posId);
-    }
-    storage['gzchart-paper-broker-v1'] = JSON.stringify(snap);
-    const committed = commitUserSyncState(user.id, syncRec.state, { deviceId: 'agent-mcp' });
-    let wechatMeta = {};
-    if (body?.notifyWechat === true) {
-      const t = settled.trade;
-      const pnlText = `${t.netPnl >= 0 ? '+' : ''}$${t.netPnl.toFixed(2)}`;
-      wechatMeta = await trySendPaperWechatNotice(
-        user,
-        {
-          symbol: t.symbol,
-          timeframe: wsCtx.chart.timeframe,
-          title: settled.isPartial ? '模拟减仓 · 已实现盈亏' : '模拟平仓 · 已实现盈亏',
-          priceText: String(t.exitPrice),
-          message: `${t.side === 'long' ? '多单' : '空单'} 平仓价: ${t.exitPrice} | 数量: ${t.qty} | 净盈亏: ${pnlText} | 余额: $${snap.balance.toFixed(2)}`,
-        },
-        helpers
-      );
-    }
-    sendAgentJson(res, 200, {
-      ok: true,
-      revision: committed.revision,
-      trade: settled.trade,
-      remainingPosition: settled.isPartial ? snap.positions[idx] : null,
-      ...wechatMeta,
-    });
+    sendAgentJson(res, 409, { error: '云端同步并发冲突，请重试' });
     return true;
   }
 

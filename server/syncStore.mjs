@@ -55,26 +55,65 @@ function getSyncPaths(uid) {
   };
 }
 
-function readSyncFile(filePath) {
-  if (!fs.existsSync(filePath)) return null;
+function isValidSyncRecord(parsed) {
+  return Boolean(
+    parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      parsed.state &&
+      typeof parsed.state === 'object' &&
+      !Array.isArray(parsed.state) &&
+      parsed.state.storage &&
+      typeof parsed.state.storage === 'object' &&
+      !Array.isArray(parsed.state.storage)
+  );
+}
+
+function readSyncFileStatus(filePath) {
+  if (!fs.existsSync(filePath)) return { status: 'missing' };
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return null;
-    return parsed;
-  } catch {
-    return null;
+    if (!isValidSyncRecord(parsed)) {
+      return { status: 'corrupt', error: 'Invalid sync record structure' };
+    }
+    return { status: 'ok', record: parsed };
+  } catch (err) {
+    return { status: 'corrupt', error: err?.message || 'Failed to parse sync file' };
   }
+}
+
+function readValidUserSyncFile(uid) {
+  const { current: currentPath, prev: prevPath } = getSyncPaths(uid);
+  const curRes = readSyncFileStatus(currentPath);
+  if (curRes.status === 'ok') {
+    return { status: 'ok', record: curRes.record, recoveredFromPrev: false };
+  }
+  const prevRes = readSyncFileStatus(prevPath);
+  if (prevRes.status === 'ok') {
+    if (curRes.status === 'corrupt') {
+      console.warn(`[SyncStore] 主同步文件损坏，已从 .prev.json 恢复 uid=${uid}: ${curRes.error}`);
+    }
+    return { status: 'ok', record: prevRes.record, recoveredFromPrev: true };
+  }
+  if (curRes.status === 'missing' && prevRes.status === 'missing') {
+    return { status: 'missing' };
+  }
+  return {
+    status: 'corrupt',
+    error: curRes.status === 'corrupt' ? curRes.error : prevRes.error,
+  };
 }
 
 function writeSyncAtomic(uid, nextRecord) {
   const { current, prev } = getSyncPaths(uid);
-  if (fs.existsSync(current)) {
+  // Only rotate the previous backup when current is valid so a corrupt file never wipes prev.
+  if (readSyncFileStatus(current).status === 'ok') {
     try {
       const prevTmp = `${prev}.${process.pid}.${Date.now()}.tmp`;
       fs.copyFileSync(current, prevTmp);
       fs.renameSync(prevTmp, prev);
     } catch {
-      // best-effort backup of previous revision
+      // best-effort backup of previous valid revision
     }
   }
   const curTmp = `${current}.${process.pid}.${Date.now()}.tmp`;
@@ -148,8 +187,8 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
     };
     subs.add(entry);
 
-    const current = readSyncFile(currentPath);
-    if (!current) {
+    const curRes = readValidUserSyncFile(user.id);
+    if (curRes.status === 'missing') {
       writeSseEvent(res, 'sync_meta', {
         exists: false,
         revision: 0,
@@ -157,7 +196,8 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
         deviceId: null,
         clientHash: null,
       });
-    } else {
+    } else if (curRes.status === 'ok') {
+      const current = curRes.record;
       writeSseEvent(res, 'sync_meta', {
         exists: true,
         revision: Number(current.revision || 0),
@@ -165,6 +205,8 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
         deviceId: current.deviceId || null,
         clientHash: current.clientHash || null,
       });
+    } else {
+      console.error(`[SyncStore] SSE sync_meta skipped due to corrupt sync files uid=${user.id}: ${curRes.error}`);
     }
 
     heartbeat = setInterval(() => {
@@ -186,8 +228,14 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
   }
 
   if (pathname === '/api/sync/meta' && req.method === 'GET') {
-    const current = readSyncFile(currentPath);
-    if (!current) {
+    const loaded = readValidUserSyncFile(user.id);
+    if (loaded.status === 'corrupt') {
+      sendSyncJson(res, 500, {
+        error: '云端同步文件损坏且无可用备份，已中止自动覆盖以保护数据',
+      });
+      return true;
+    }
+    if (loaded.status === 'missing') {
       sendSyncJson(res, 200, {
         exists: false,
         revision: 0,
@@ -197,6 +245,7 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
       });
       return true;
     }
+    const current = loaded.record;
     sendSyncJson(res, 200, {
       exists: true,
       revision: Number(current.revision || 0),
@@ -208,8 +257,14 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
   }
 
   if (pathname === '/api/sync/state' && req.method === 'GET') {
-    const current = readSyncFile(currentPath);
-    if (!current || !current.state) {
+    const loaded = readValidUserSyncFile(user.id);
+    if (loaded.status === 'corrupt') {
+      sendSyncJson(res, 500, {
+        error: '云端同步文件损坏且无可用备份，已中止自动覆盖以保护数据',
+      });
+      return true;
+    }
+    if (loaded.status === 'missing') {
       sendSyncJson(res, 200, {
         exists: false,
         revision: 0,
@@ -220,6 +275,7 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
       });
       return true;
     }
+    const current = loaded.record;
     sendSyncJson(res, 200, {
       exists: true,
       revision: Number(current.revision || 0),
@@ -254,16 +310,19 @@ export async function handleSyncRoute(req, res, pathname, readJsonBody) {
     const deviceId = String(body?.deviceId || '').slice(0, 80) || null;
     const clientHash = String(body?.clientHash || '').slice(0, 80) || null;
 
-    const current = readSyncFile(currentPath);
+    const loaded = readValidUserSyncFile(user.id);
+    if (loaded.status === 'corrupt' && !force) {
+      sendSyncJson(res, 500, {
+        error: '云端同步文件损坏且无可用备份，已中止自动覆盖以保护数据',
+      });
+      return true;
+    }
+    const current = loaded.status === 'ok' ? loaded.record : null;
     const currentRev = Number(current?.revision || 0);
 
-    if (
-      !force &&
-      current &&
-      currentRev > 0 &&
-      baseRevision !== currentRev &&
-      (!deviceId || current.deviceId !== deviceId)
-    ) {
+    // Never exempt same deviceId from optimistic concurrency checks (multiple browser tabs
+    // can share localStorage deviceId while holding stale in-memory state).
+    if (!force && current && currentRev > 0 && baseRevision !== currentRev) {
       sendSyncJson(res, 409, {
         error: 'conflict',
         serverRevision: currentRev,
@@ -329,9 +388,15 @@ export function createDefaultSyncState() {
 
 export function readUserSyncRecord(uid) {
   const cleanUid = String(uid || '').trim();
-  const { current: currentPath } = getSyncPaths(cleanUid);
-  const current = readSyncFile(currentPath);
-  if (!current || !current.state || typeof current.state !== 'object') {
+  const loaded = readValidUserSyncFile(cleanUid);
+  if (loaded.status === 'corrupt') {
+    const err = new Error('云端同步文件损坏且无可用备份');
+    err.code = 'SYNC_CORRUPT';
+    err.status = 500;
+    err.statusCode = 500;
+    throw err;
+  }
+  if (loaded.status === 'missing') {
     return {
       exists: false,
       revision: 0,
@@ -341,6 +406,7 @@ export function readUserSyncRecord(uid) {
       state: createDefaultSyncState(),
     };
   }
+  const current = loaded.record;
   const cloned = JSON.parse(JSON.stringify(current.state));
   if (!cloned.storage || typeof cloned.storage !== 'object') {
     cloned.storage = {};
@@ -363,9 +429,24 @@ export function readUserSyncRecord(uid) {
 
 export function commitUserSyncState(uid, nextState, opts = {}) {
   const cleanUid = String(uid || '').trim();
-  const { current: currentPath } = getSyncPaths(cleanUid);
-  const current = readSyncFile(currentPath);
+  const loaded = readValidUserSyncFile(cleanUid);
+  if (loaded.status === 'corrupt') {
+    const err = new Error('云端同步文件损坏且无可用备份');
+    err.code = 'SYNC_CORRUPT';
+    err.status = 500;
+    err.statusCode = 500;
+    throw err;
+  }
+  const current = loaded.status === 'ok' ? loaded.record : null;
   const currentRev = Number(current?.revision || 0);
+  if (typeof opts.expectedRevision === 'number' && currentRev !== opts.expectedRevision) {
+    const err = new Error(`Sync revision conflict: expected ${opts.expectedRevision}, got ${currentRev}`);
+    err.code = 'SYNC_CONFLICT';
+    err.status = 409;
+    err.statusCode = 409;
+    err.serverRevision = currentRev;
+    throw err;
+  }
   const nextRevision = currentRev + 1;
   const updatedAt = Date.now();
   const deviceId = String(opts.deviceId || 'agent-mcp').slice(0, 80) || 'agent-mcp';
@@ -423,8 +504,8 @@ export function listSyncedUserIds() {
 export function readUserSyncedAlerts(uid) {
   const cleanUid = String(uid || '').trim();
   if (!cleanUid) return null;
-  const { current } = getSyncPaths(cleanUid);
-  const record = readSyncFile(current);
+  const loaded = readValidUserSyncFile(cleanUid);
+  const record = loaded.status === 'ok' ? loaded.record : null;
   const storage = record?.state?.storage;
   if (!storage || typeof storage !== 'object') return null;
   const rawJson = storage['gzchart-alerts-v1'] || storage['dmcharts-alerts-v1'];
@@ -454,8 +535,8 @@ export function readUserSyncedAlerts(uid) {
 export function applyServerAlertTriggerToSync(uid, updatedAlert, logEntry) {
   const cleanUid = String(uid || '').trim();
   if (!cleanUid || !updatedAlert) return false;
-  const { current } = getSyncPaths(cleanUid);
-  const record = readSyncFile(current);
+  const loaded = readValidUserSyncFile(cleanUid);
+  const record = loaded.status === 'ok' ? loaded.record : null;
   if (!record || !record.state || typeof record.state.storage !== 'object') {
     return false;
   }

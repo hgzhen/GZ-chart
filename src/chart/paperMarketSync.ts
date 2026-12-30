@@ -33,7 +33,7 @@ class PaperMarketSyncManager {
   private panelOpen = false;
   private unsubBroker: (() => void) | null = null;
   private unsubBySymbol = new Map<string, () => void>();
-  private catchupInFlight = new Set<string>();
+  private catchingUp = new Map<string, { baseline: number; queue: PaperBar[] }>();
   private hiddenAtMs: number | null = null;
   private visListener: (() => void) | null = null;
 
@@ -45,8 +45,8 @@ class PaperMarketSyncManager {
       this.reconcileSubscriptions();
     });
 
-    this.reconcileSubscriptions();
     void this.runCatchup();
+    this.reconcileSubscriptions();
 
     if (typeof document !== 'undefined') {
       this.visListener = () => {
@@ -130,6 +130,17 @@ class PaperMarketSyncManager {
           close: bar.close,
           volume: bar.volume,
         };
+        const pending = this.catchingUp.get(sym);
+        if (pending) {
+          const last = pending.queue[pending.queue.length - 1];
+          if (last && last.time === paperBar.time) {
+            pending.queue[pending.queue.length - 1] = paperBar;
+          } else {
+            pending.queue.push(paperBar);
+            if (pending.queue.length > 500) pending.queue.shift();
+          }
+          return;
+        }
         paperBroker.onLiveBar(sym, paperBar);
       });
       this.unsubBySymbol.set(sym, unsub);
@@ -138,31 +149,15 @@ class PaperMarketSyncManager {
 
   async runCatchup(): Promise<void> {
     if (!this.started) return;
-    const snap = paperBroker.getSnapshot();
     const watched = paperBroker.getWatchedSymbols();
     if (watched.length === 0) return;
 
     const now = Date.now();
     await Promise.all(
       watched.map(async (sym) => {
-        if (this.catchupInFlight.has(sym)) return;
+        if (this.catchingUp.has(sym)) return;
 
-        const lastBarTime = snap.lastBarTimeBySymbol[sym] ?? 0;
-        const earliestTradeTime = Math.min(
-          ...snap.positions
-            .filter((p) => normalizePaperSymbol(p.symbol) === sym)
-            .map((p) => p.entryTime),
-          ...snap.pendingOrders
-            .filter((o) => normalizePaperSymbol(o.symbol) === sym)
-            .map((o) => o.createdAt),
-          Infinity
-        );
-        const baseline =
-          lastBarTime > 0
-            ? lastBarTime
-            : Number.isFinite(earliestTradeTime)
-              ? earliestTradeTime
-              : 0;
+        const baseline = paperBroker.getCatchupBaseline(sym);
         if (baseline <= 0) return;
 
         const gapMs = now - baseline;
@@ -171,14 +166,20 @@ class PaperMarketSyncManager {
         const { tf, maxLookbackMs } = pickCatchupTimeframe(gapMs);
         const fromMs = Math.max(baseline - 60_000, now - maxLookbackMs);
 
-        this.catchupInFlight.add(sym);
+        const entry = { baseline, queue: [] as PaperBar[] };
+        this.catchingUp.set(sym, entry);
         try {
           const bars = await fetchCatchupBars(sym, tf, fromMs, now);
           if (bars.length > 0) {
-            paperBroker.onCatchupBars(sym, bars);
+            paperBroker.onCatchupBars(sym, bars, entry.baseline);
           }
         } finally {
-          this.catchupInFlight.delete(sym);
+          this.catchingUp.delete(sym);
+          const queued = entry.queue.splice(0);
+          queued.sort((a, b) => a.time - b.time);
+          for (const qBar of queued) {
+            paperBroker.onLiveBar(sym, qBar);
+          }
         }
       })
     );

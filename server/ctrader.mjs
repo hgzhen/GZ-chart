@@ -363,7 +363,12 @@ function resampleBars(bars, bucketMs, opts) {
 class CTraderClient {
   constructor() {
     this.ws = null;
+    this.authenticated = false;
+    this.connGen = 0;
     this.connectPromise = null;
+    this.refreshTokenPromise = null;
+    this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
     this.pending = new Map();
     this.msgSeq = 0;
     this.heartbeatTimer = null;
@@ -379,6 +384,8 @@ class CTraderClient {
     this.lastReqAt = 0;
     this.requestQueue = Promise.resolve();
     this.diskCache = new Map();
+    this.diskCacheTimers = new Map();
+    this.diskCacheWriteChains = new Map();
 
     this.latestSpots = new Map(); // symbolId -> { bid, ask, lp, sessionClose, ch, chp, market: 'ctrader', updatedAt }
     this.spotWaiters = new Map(); // symbolId -> Set<() => void>
@@ -400,7 +407,9 @@ class CTraderClient {
   getStatus() {
     return {
       configured: this.hasCredentials(),
-      connected: Boolean(this.ws && this.ws.readyState === WebSocket.OPEN && this.accountId),
+      connected: Boolean(
+        this.authenticated && this.ws && this.ws.readyState === WebSocket.OPEN && this.accountId
+      ),
       env: this.env,
       accountId: this.accountId,
       broker: this.broker || null,
@@ -409,7 +418,47 @@ class CTraderClient {
     };
   }
 
-  closeSocket() {
+  hasActiveSubscriptions() {
+    return (
+      this.spotSubCounts.size > 0 ||
+      this.trendbarSubCounts.size > 0 ||
+      this.spotListeners.size > 0 ||
+      this.trendbarListeners.size > 0
+    );
+  }
+
+  scheduleAutoReconnect() {
+    if (
+      !this.hasCredentials() ||
+      !this.hasActiveSubscriptions() ||
+      this.reconnectTimer ||
+      this.connectPromise
+    ) {
+      return;
+    }
+    const delayMs = Math.min(60_000, 3_000 * Math.pow(2, Math.min(this.reconnectAttempts, 4)));
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.hasActiveSubscriptions()) return;
+      this.connectFailBackoffUntil = 0;
+      void this.ensureConnected().catch(() => {
+        this.scheduleAutoReconnect();
+      });
+    }, delayMs);
+    this.reconnectTimer.unref?.();
+  }
+
+  closeSocket(targetWs = null) {
+    if (targetWs && this.ws !== targetWs) {
+      try {
+        targetWs.terminate();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    this.authenticated = false;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -528,7 +577,7 @@ class CTraderClient {
     }
   }
 
-  attachHandlers(ws) {
+  attachHandlers(ws, gen) {
     this.ws = ws;
     ws.on('message', (raw) => {
       let msg;
@@ -564,8 +613,13 @@ class CTraderClient {
 
     ws.on('close', () => {
       if (this.ws === ws) {
-        this.closeSocket();
-        this.connectPromise = null;
+        this.closeSocket(ws);
+        if (this.connGen === gen) {
+          this.connectPromise = null;
+        }
+        if (this.hasActiveSubscriptions()) {
+          this.scheduleAutoReconnect();
+        }
       }
     });
 
@@ -603,28 +657,39 @@ class CTraderClient {
   }
 
   async refreshAccessToken() {
+    if (this.refreshTokenPromise) {
+      return this.refreshTokenPromise;
+    }
     const clientId = process.env.CTRADER_CLIENT_ID;
     const clientSecret = process.env.CTRADER_CLIENT_SECRET;
     const refreshToken = process.env.CTRADER_REFRESH_TOKEN;
     if (!clientId || !clientSecret || !refreshToken) {
       throw new Error('Missing CTRADER_REFRESH_TOKEN for token refresh');
     }
-    const url = new URL('https://openapi.ctrader.com/apps/token');
-    url.searchParams.set('grant_type', 'refresh_token');
-    url.searchParams.set('refresh_token', refreshToken);
-    url.searchParams.set('client_id', clientId);
-    url.searchParams.set('client_secret', clientSecret);
+    const run = (async () => {
+      const url = new URL('https://openapi.ctrader.com/apps/token');
+      url.searchParams.set('grant_type', 'refresh_token');
+      url.searchParams.set('refresh_token', refreshToken);
+      url.searchParams.set('client_id', clientId);
+      url.searchParams.set('client_secret', clientSecret);
 
-    const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
-    const json = await res.json();
-    if (!res.ok || json.errorCode || !json.accessToken) {
-      throw new Error(json.description || json.error || `Token refresh failed (${res.status})`);
-    }
-    updateEnvVars({
-      CTRADER_ACCESS_TOKEN: json.accessToken,
-      ...(json.refreshToken ? { CTRADER_REFRESH_TOKEN: json.refreshToken } : {}),
+      const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
+      const json = await res.json();
+      if (!res.ok || json.errorCode || !json.accessToken) {
+        throw new Error(json.description || json.error || `Token refresh failed (${res.status})`);
+      }
+      updateEnvVars({
+        CTRADER_ACCESS_TOKEN: json.accessToken,
+        ...(json.refreshToken ? { CTRADER_REFRESH_TOKEN: json.refreshToken } : {}),
+      });
+      return json.accessToken;
+    })().finally(() => {
+      if (this.refreshTokenPromise === run) {
+        this.refreshTokenPromise = null;
+      }
     });
-    return json.accessToken;
+    this.refreshTokenPromise = run;
+    return run;
   }
 
   isAuthTokenError(err) {
@@ -732,6 +797,7 @@ class CTraderClient {
       throw new Error('cTrader Open API credentials are not configured in .env');
     }
     if (
+      this.authenticated &&
       this.ws &&
       this.ws.readyState === WebSocket.OPEN &&
       this.accountId &&
@@ -743,24 +809,35 @@ class CTraderClient {
       throw new Error(this.lastError || 'cTrader error [CANT_ROUTE_REQUEST]: Cannot route request');
     }
     if (!this.connectPromise) {
-      this.connectPromise = this.connectFlow()
+      const p = this.connectFlow()
         .then(() => {
-          this.connectFailBackoffUntil = 0;
+          if (this.connectPromise === p) {
+            this.connectFailBackoffUntil = 0;
+          }
         })
         .catch((err) => {
-          this.closeSocket();
-          this.connectPromise = null;
-          this.lastError = err?.message || String(err);
-          if (this.isRouteOrConnectionError(err)) {
-            this.connectFailBackoffUntil = Date.now() + 15_000;
+          if (this.connectPromise === p) {
+            this.closeSocket();
+            this.connectPromise = null;
+            this.lastError = err?.message || String(err);
+            if (this.isRouteOrConnectionError(err)) {
+              this.connectFailBackoffUntil = Date.now() + 15_000;
+            }
           }
           throw err;
         });
+      this.connectPromise = p;
     }
     return this.connectPromise;
   }
 
   async connectFlow() {
+    const myGen = ++this.connGen;
+    this.authenticated = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.closeSocket();
     const clientId = process.env.CTRADER_CLIENT_ID;
     const clientSecret = process.env.CTRADER_CLIENT_SECRET;
@@ -775,7 +852,11 @@ class CTraderClient {
     let env = process.env.CTRADER_ENV === 'live' ? 'live' : 'demo';
     let host = env === 'live' ? 'live.ctraderapi.com' : 'demo.ctraderapi.com';
     let ws = await this.openSocket(host);
-    this.attachHandlers(ws);
+    if (this.connGen !== myGen) {
+      this.closeSocket(ws);
+      throw new Error('cTrader connection superseded');
+    }
+    this.attachHandlers(ws, myGen);
 
     await this.sendRaw(ws, PAYLOAD.APPLICATION_AUTH_REQ, { clientId, clientSecret });
 
@@ -829,11 +910,15 @@ class CTraderClient {
     const chosenIsLive = Boolean(picked.isLive);
     const chosenEnv = chosenIsLive ? 'live' : 'demo';
     if (chosenEnv !== env) {
-      this.closeSocket();
+      this.closeSocket(ws);
       env = chosenEnv;
       host = env === 'live' ? 'live.ctraderapi.com' : 'demo.ctraderapi.com';
       ws = await this.openSocket(host);
-      this.attachHandlers(ws);
+      if (this.connGen !== myGen) {
+        this.closeSocket(ws);
+        throw new Error('cTrader connection superseded');
+      }
+      this.attachHandlers(ws, myGen);
       await this.sendRaw(ws, PAYLOAD.APPLICATION_AUTH_REQ, { clientId, clientSecret });
     }
 
@@ -905,6 +990,11 @@ class CTraderClient {
       this.symbolsByName.set(name.toUpperCase(), entry);
       this.symbolsById.set(entry.symbolId, entry);
     }
+    if (this.connGen !== myGen || this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+      throw new Error('cTrader connection closed before auth completed');
+    }
+    this.authenticated = true;
+    this.reconnectAttempts = 0;
     this.lastError = null;
     this.saveSymbolsToDisk();
     void this.resubscribeActiveStreams();
@@ -1353,8 +1443,13 @@ class CTraderClient {
           if (!stopped) onData(raw, spot);
         };
         listeners.add(cb);
-
-        await this.ensureSpotSubscribed(entry.symbolId, false);
+        try {
+          await this.ensureSpotSubscribed(entry.symbolId, false);
+        } catch (err) {
+          listeners.delete(cb);
+          if (listeners.size === 0) this.spotListeners.delete(entry.symbolId);
+          throw err;
+        }
         const existing = this.latestSpots.get(entry.symbolId);
         if (existing && !stopped) {
           onData(raw, { ...existing });
@@ -1368,13 +1463,17 @@ class CTraderClient {
         });
       }
     } catch (err) {
+      if (cleanups.length > 0) {
+        await Promise.allSettled(cleanups.splice(0).map((fn) => fn()));
+      }
       onError?.(err);
     }
 
     return {
-      async stop() {
+      stop: async () => {
+        if (stopped) return;
         stopped = true;
-        await Promise.allSettled(cleanups.map((fn) => fn()));
+        await Promise.allSettled(cleanups.splice(0).map((fn) => fn()));
       },
     };
   }
@@ -1387,11 +1486,89 @@ class CTraderClient {
     let stopped = false;
     let activeEntry = null;
     let listenerCb = null;
+    let listenerAdded = false;
+    let spotAcquired = false;
+    let trendbarIncremented = false;
     const subKeyOf = (id) => `${id}|${baseTfKey}`;
 
+    const cleanupSubscription = async () => {
+      if (!activeEntry) return;
+      const sKey = subKeyOf(activeEntry.symbolId);
+      if (listenerAdded && listenerCb) {
+        listenerAdded = false;
+        const listeners = this.trendbarListeners.get(sKey);
+        listeners?.delete(listenerCb);
+        if (listeners && listeners.size === 0) this.trendbarListeners.delete(sKey);
+      }
+      if (trendbarIncremented) {
+        trendbarIncremented = false;
+        const cur = (this.trendbarSubCounts.get(sKey) || 1) - 1;
+        if (cur > 0) {
+          this.trendbarSubCounts.set(sKey, cur);
+        } else {
+          this.trendbarSubCounts.delete(sKey);
+          if (this.ws && this.ws.readyState === WebSocket.OPEN && this.accountId) {
+            try {
+              await this.sendRawRateLimited(PAYLOAD.UNSUBSCRIBE_LIVE_TRENDBAR_REQ, {
+                ctidTraderAccountId: this.accountId,
+                symbolId: activeEntry.symbolId,
+                period: baseCfg.enumName,
+              });
+            } catch {
+              // ignore teardown errors
+            }
+          }
+        }
+      }
+      if (spotAcquired) {
+        spotAcquired = false;
+        await this.releaseSpotSubscription(activeEntry.symbolId);
+      }
+    };
+
+    const isResampled = Boolean(cfg.resampleFrom);
     let activeBucketKey = null;
     let activeBucketTime = null;
     const activeSubBars = new Map();
+    let warmupDone = !isResampled;
+    const pendingSubBars = [];
+
+    const mergeAndEmit = (subBar) => {
+      if (stopped) return;
+      if (!isResampled) {
+        onBar(subBar);
+        return;
+      }
+      const bucketMs = cfg.stepMs;
+      const preserveFirst = Boolean(cfg.monthlyFactor || bucketMs >= 86_400_000);
+      const bucketKey = ctraderBucketKey(subBar.time, bucketMs, cfg.monthlyFactor);
+      if (activeBucketKey !== bucketKey) {
+        activeBucketKey = bucketKey;
+        activeBucketTime = preserveFirst ? subBar.time : bucketKey;
+        activeSubBars.clear();
+      } else if (preserveFirst && (activeBucketTime == null || subBar.time < activeBucketTime)) {
+        activeBucketTime = subBar.time;
+      }
+      activeSubBars.set(subBar.time, subBar);
+      const ordered = [...activeSubBars.values()].sort((a, b) => a.time - b.time);
+      if (ordered.length === 0) return;
+      let high = ordered[0].high;
+      let low = ordered[0].low;
+      let volume = 0;
+      for (const b of ordered) {
+        if (b.high > high) high = b.high;
+        if (b.low < low) low = b.low;
+        volume += b.volume ?? 0;
+      }
+      onBar({
+        time: activeBucketTime ?? ordered[0].time,
+        open: ordered[0].open,
+        high,
+        low,
+        close: ordered[ordered.length - 1].close,
+        volume,
+      });
+    };
 
     try {
       const entry = await this.resolveSymbol(symbol);
@@ -1410,45 +1587,70 @@ class CTraderClient {
 
       listenerCb = (subBar) => {
         if (stopped) return;
-        if (!cfg.resampleFrom) {
+        if (!isResampled) {
           onBar(subBar);
           return;
         }
-        const bucketMs = cfg.stepMs;
-        const preserveFirst = Boolean(cfg.monthlyFactor || bucketMs >= 86_400_000);
-        const bucketKey = ctraderBucketKey(subBar.time, bucketMs, cfg.monthlyFactor);
-        if (activeBucketKey !== bucketKey) {
-          activeBucketKey = bucketKey;
-          activeBucketTime = preserveFirst ? subBar.time : bucketKey;
-          activeSubBars.clear();
-        } else if (preserveFirst && (activeBucketTime == null || subBar.time < activeBucketTime)) {
-          activeBucketTime = subBar.time;
+        if (!warmupDone) {
+          pendingSubBars.push(subBar);
+          if (pendingSubBars.length > 500) pendingSubBars.shift();
+          return;
         }
-        activeSubBars.set(subBar.time, subBar);
-        const ordered = [...activeSubBars.values()].sort((a, b) => a.time - b.time);
-        if (ordered.length === 0) return;
-        let high = ordered[0].high;
-        let low = ordered[0].low;
-        let volume = 0;
-        for (const b of ordered) {
-          if (b.high > high) high = b.high;
-          if (b.low < low) low = b.low;
-          volume += b.volume ?? 0;
-        }
-        onBar({
-          time: activeBucketTime ?? ordered[0].time,
-          open: ordered[0].open,
-          high,
-          low,
-          close: ordered[ordered.length - 1].close,
-          volume,
-        });
+        mergeAndEmit(subBar);
       };
       listeners.add(listenerCb);
+      listenerAdded = true;
+
+      if (isResampled) {
+        const now = Date.now();
+        const bucketMs = cfg.stepMs;
+        const targetBucketKey = ctraderBucketKey(now, bucketMs, cfg.monthlyFactor);
+        let warmupStart;
+        if (cfg.monthlyFactor && cfg.monthlyFactor > 1) {
+          const d = new Date(now + 3 * 3_600_000);
+          const idx = Math.floor((d.getUTCFullYear() * 12 + d.getUTCMonth()) / cfg.monthlyFactor) * cfg.monthlyFactor;
+          warmupStart = Date.UTC(Math.floor(idx / 12), idx % 12, 1) - 86_400_000;
+        } else if (bucketMs >= 86_400_000) {
+          const days = Math.max(1, Math.round(bucketMs / 86_400_000));
+          const dayIdx = Math.floor((now + 3 * 3_600_000) / 86_400_000);
+          warmupStart = Math.floor(dayIdx / days) * days * 86_400_000 - 3 * 3_600_000;
+        } else {
+          warmupStart = Math.floor(now / bucketMs) * bucketMs;
+        }
+        this.fetchNativeRange(entry, baseTfKey, warmupStart, now)
+          .then((bars) => {
+            if (stopped || !Array.isArray(bars)) return;
+            const preserveFirst = Boolean(cfg.monthlyFactor || bucketMs >= 86_400_000);
+            for (const b of bars) {
+              if (!b || !Number.isFinite(b.close)) continue;
+              if (ctraderBucketKey(b.time, bucketMs, cfg.monthlyFactor) !== targetBucketKey) continue;
+              activeBucketKey = targetBucketKey;
+              if (preserveFirst) {
+                activeBucketTime = activeBucketTime == null ? b.time : Math.min(activeBucketTime, b.time);
+              } else {
+                activeBucketTime = targetBucketKey;
+              }
+              activeSubBars.set(b.time, b);
+            }
+          })
+          .catch(() => {
+            // Proceed gracefully with live bars if warmup fails
+          })
+          .finally(() => {
+            if (stopped) return;
+            warmupDone = true;
+            const queued = pendingSubBars.splice(0);
+            for (const sb of queued) {
+              mergeAndEmit(sb);
+            }
+          });
+      }
 
       await this.ensureSpotSubscribed(entry.symbolId, false);
+      spotAcquired = true;
       const prevCnt = this.trendbarSubCounts.get(sKey) || 0;
       this.trendbarSubCounts.set(sKey, prevCnt + 1);
+      trendbarIncremented = true;
       if (prevCnt === 0) {
         try {
           await this.enqueueRequest(PAYLOAD.SUBSCRIBE_LIVE_TRENDBAR_REQ, {
@@ -1463,37 +1665,15 @@ class CTraderClient {
         }
       }
     } catch (err) {
+      await cleanupSubscription().catch(() => {});
       onError?.(err);
     }
 
     return {
-      async stop() {
+      stop: async () => {
+        if (stopped) return;
         stopped = true;
-        if (!activeEntry) return;
-        const sKey = subKeyOf(activeEntry.symbolId);
-        if (listenerCb) {
-          const listeners = this.trendbarListeners.get(sKey);
-          listeners?.delete(listenerCb);
-          if (listeners && listeners.size === 0) this.trendbarListeners.delete(sKey);
-        }
-        const cur = (this.trendbarSubCounts.get(sKey) || 1) - 1;
-        if (cur > 0) {
-          this.trendbarSubCounts.set(sKey, cur);
-        } else {
-          this.trendbarSubCounts.delete(sKey);
-          if (this.ws && this.ws.readyState === WebSocket.OPEN && this.accountId) {
-            try {
-              await this.sendRawRateLimited(PAYLOAD.UNSUBSCRIBE_LIVE_TRENDBAR_REQ, {
-                ctidTraderAccountId: this.accountId,
-                symbolId: activeEntry.symbolId,
-                period: baseCfg.enumName,
-              });
-            } catch {
-              // ignore teardown errors
-            }
-          }
-        }
-        await this.releaseSpotSubscription(activeEntry.symbolId);
+        await cleanupSubscription();
       },
     };
   }
@@ -1501,28 +1681,74 @@ class CTraderClient {
   getDiskCache(symbolName, tfKey) {
     const cacheKey = `${symbolName}|${tfKey}`;
     let mem = this.diskCache.get(cacheKey);
-    if (!mem) {
-      mem = { bars: [], covered: [] };
-      const filePath = path.join(
-        cacheRootDir,
-        `${sanitizeCacheName(symbolName)}_${sanitizeCacheName(tfKey)}.json`
-      );
-      if (fs.existsSync(filePath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-          if (Array.isArray(parsed)) {
-            mem.bars = parsed;
-          } else if (parsed && typeof parsed === 'object') {
-            if (Array.isArray(parsed.bars)) mem.bars = parsed.bars;
-            if (Array.isArray(parsed.covered)) mem.covered = parsed.covered;
-          }
-        } catch {
-          // ignore malformed cache file
-        }
-      }
+    if (mem) {
+      // LRU touch
+      this.diskCache.delete(cacheKey);
       this.diskCache.set(cacheKey, mem);
+      return mem;
+    }
+
+    mem = { bars: [], covered: [] };
+    const filePath = path.join(
+      cacheRootDir,
+      `${sanitizeCacheName(symbolName)}_${sanitizeCacheName(tfKey)}.json`
+    );
+    if (fs.existsSync(filePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        if (Array.isArray(parsed)) {
+          mem.bars = parsed;
+        } else if (parsed && typeof parsed === 'object') {
+          if (Array.isArray(parsed.bars)) mem.bars = parsed.bars;
+          if (Array.isArray(parsed.covered)) mem.covered = parsed.covered;
+        }
+      } catch {
+        // ignore malformed cache file
+      }
+    }
+    this.diskCache.set(cacheKey, mem);
+    while (this.diskCache.size > 12) {
+      const oldestKey = this.diskCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.diskCache.delete(oldestKey);
     }
     return mem;
+  }
+
+  scheduleDiskCachePersist(cacheKey, filePath, mem) {
+    const existingTimer = this.diskCacheTimers.get(cacheKey);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      this.diskCacheTimers.delete(cacheKey);
+      const snapshot = JSON.stringify({
+        bars: mem.bars.slice(),
+        covered: mem.covered.slice(),
+      });
+      const prevChain = this.diskCacheWriteChains.get(cacheKey) || Promise.resolve();
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      const nextChain = prevChain
+        .then(async () => {
+          await fs.promises.mkdir(cacheRootDir, { recursive: true });
+          await fs.promises.writeFile(tmpPath, snapshot, 'utf8');
+          await fs.promises.rename(tmpPath, filePath);
+        })
+        .catch(async () => {
+          try {
+            await fs.promises.unlink(tmpPath);
+          } catch {
+            // ignore cleanup failure
+          }
+        })
+        .finally(() => {
+          if (this.diskCacheWriteChains.get(cacheKey) === nextChain) {
+            this.diskCacheWriteChains.delete(cacheKey);
+          }
+        });
+      this.diskCacheWriteChains.set(cacheKey, nextChain);
+    }, 500);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.diskCacheTimers.set(cacheKey, timer);
   }
 
   mergeCoveredRange(ranges, fromMs, toMs) {
@@ -1558,20 +1784,12 @@ class CTraderClient {
       mem.covered = this.mergeCoveredRange(mem.covered, coveredFrom, coveredTo);
     }
 
-    try {
-      fs.mkdirSync(cacheRootDir, { recursive: true });
-      const filePath = path.join(
-        cacheRootDir,
-        `${sanitizeCacheName(symbolName)}_${sanitizeCacheName(tfKey)}.json`
-      );
-      fs.writeFileSync(
-        filePath,
-        JSON.stringify({ bars: mem.bars, covered: mem.covered }),
-        'utf8'
-      );
-    } catch {
-      // ignore cache write failure
-    }
+    const cacheKey = `${symbolName}|${tfKey}`;
+    const filePath = path.join(
+      cacheRootDir,
+      `${sanitizeCacheName(symbolName)}_${sanitizeCacheName(tfKey)}.json`
+    );
+    this.scheduleDiskCachePersist(cacheKey, filePath, mem);
   }
 
   decodeTrendbars(rawList, digits, liveCloseFallback = null) {
@@ -1661,12 +1879,15 @@ class CTraderClient {
     }
 
     const result = [...collected.values()].sort((a, b) => a.time - b.time);
+    const startMs = Math.floor(fromMs);
+    const rawCoveredEnd = curFrom >= endMs ? endMs : curFrom;
+    const coveredEnd = isHistorical ? rawCoveredEnd : Math.min(rawCoveredEnd, endMs - cfg.stepMs);
     this.mergeIntoDiskCache(
       symEntry.symbolName,
       tfKey,
       result,
-      Math.floor(fromMs),
-      isHistorical ? endMs : endMs - cfg.stepMs
+      coveredEnd > startMs ? startMs : undefined,
+      coveredEnd > startMs ? coveredEnd : undefined
     );
     return result.filter((b) => b.time >= fromMs && b.time <= endMs);
   }

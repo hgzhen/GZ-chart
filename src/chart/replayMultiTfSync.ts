@@ -189,7 +189,7 @@ export function createReplayMultiTfSync(
   } = {}
 ): ReplayMultiTfSyncHandle {
   let disposed = false;
-  const watchedCells = new Map<string, () => void>();
+  const watchedCells = new Map<string, { chart: unknown; dispose: () => void }>();
   const catchingUpCells = new Set<string>();
 
   const getCells = () =>
@@ -424,9 +424,9 @@ export function createReplayMultiTfSync(
     const cells = getCells();
     const aliveIds = new Set(cells.map((c) => c.id));
 
-    for (const [id, unsub] of watchedCells) {
+    for (const [id, entry] of watchedCells) {
       if (!aliveIds.has(id)) {
-        unsub();
+        entry.dispose();
         watchedCells.delete(id);
       }
     }
@@ -434,7 +434,12 @@ export function createReplayMultiTfSync(
     for (const cell of cells) {
       const ctrl = getCtrl(cell);
       if (ctrl) ensureCtrlLifecyclePatches(ctrl);
-      if (watchedCells.has(cell.id)) continue;
+      const existing = watchedCells.get(cell.id);
+      if (existing) {
+        if (existing.chart === cell.chart) continue;
+        existing.dispose();
+        watchedCells.delete(cell.id);
+      }
 
       const uStart = cell.chart.on('replay:start', () => {
         catchUpCellToSameSymbolClock(cell);
@@ -459,10 +464,13 @@ export function createReplayMultiTfSync(
         opts.onEffectiveReplayBar?.(cell.symbol || activeCell.symbol || '', bar);
       });
 
-      watchedCells.set(cell.id, () => {
-        uStart();
-        uMarket();
-        uBar();
+      watchedCells.set(cell.id, {
+        chart: cell.chart,
+        dispose: () => {
+          uStart();
+          uMarket();
+          uBar();
+        },
       });
     }
   };
@@ -505,7 +513,7 @@ export function createReplayMultiTfSync(
     dispose: () => {
       disposed = true;
       for (const u of unsubs) u();
-      for (const u of watchedCells.values()) u();
+      for (const entry of watchedCells.values()) entry.dispose();
       watchedCells.clear();
       catchingUpCells.clear();
       clearAllSyntheticRecords();

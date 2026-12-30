@@ -82,6 +82,14 @@ function setCached(map, key, value, maxSize = 300) {
 }
 
 function sendJson(res, status, data) {
+  if (res.headersSent || res.writableEnded || res.destroyed) {
+    try {
+      res.end();
+    } catch {
+      // ignore
+    }
+    return;
+  }
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -176,8 +184,22 @@ function normalizeMarketRoute(pathname) {
   return pathname;
 }
 
+function parseRequestUrl(req) {
+  const rawUrl = req?.url || '/';
+  const rawHost = String(req?.headers?.host || 'localhost').trim() || 'localhost';
+  try {
+    return new URL(rawUrl, `http://${rawHost}`);
+  } catch {
+    try {
+      return new URL(rawUrl, 'http://localhost');
+    } catch {
+      return new URL('http://localhost/');
+    }
+  }
+}
+
 const server = http.createServer(async (req, res) => {
-  const parsed = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const parsed = parseRequestUrl(req);
   const pathname = parsed.pathname;
   const route = normalizeMarketRoute(pathname);
 
@@ -715,6 +737,14 @@ function dedupeSymbolItems(items) {
     serveStatic(req, res, pathname);
   } catch (err) {
     console.error(`[Market Server] ${pathname} error:`, err?.message || err);
+    if (res.headersSent || res.writableEnded || res.destroyed) {
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+      return;
+    }
     if (err?.isRateLimit) {
       const retrySec = Math.max(1, Math.ceil(err.retryAfterSec || 30));
       res.writeHead(429, {
@@ -820,14 +850,16 @@ function unsubscribeCandle(ws, key) {
 
 async function stopQuoteWatcher(ws) {
   const st = clientState.get(ws);
-  if (!st?.quoteWatcher) return;
+  if (!st) return;
+  st.quoteGen = (st.quoteGen || 0) + 1;
+  if (!st.quoteWatcher) return;
   const w = st.quoteWatcher;
   st.quoteWatcher = null;
   await w.stop().catch(() => {});
 }
 
 wss.on('connection', (ws) => {
-  clientState.set(ws, { candleKeys: new Set(), quoteWatcher: null });
+  clientState.set(ws, { candleKeys: new Set(), quoteWatcher: null, quoteGen: 0 });
 
   ws.on('message', async (rawMsg) => {
     let msg;
@@ -872,6 +904,7 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'sub_quote' && Array.isArray(msg.symbols) && msg.symbols.length > 0) {
       await stopQuoteWatcher(ws);
+      const myGen = st.quoteGen;
       const allSyms = msg.symbols.map((s) => String(s).trim()).filter(Boolean);
       const tvSyms = allSyms.filter((s) => isTradingViewSymbol(s));
       const binSyms = allSyms.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
@@ -883,34 +916,45 @@ wss.on('connection', (ws) => {
       try {
         const handlers = {
           onData: (symbol, quote) => {
-            if (ws.readyState === 1) {
+            if (ws.readyState === 1 && st.quoteGen === myGen) {
               ws.send(JSON.stringify({ type: 'quote', symbol, quote }));
             }
           },
           onError: (err) => {
-            if (ws.readyState === 1) {
+            if (ws.readyState === 1 && st.quoteGen === myGen) {
               ws.send(JSON.stringify({ type: 'error', message: err?.message || 'Quote stream error' }));
             }
           },
         };
-        const subHandles = await Promise.all([
-          binSyms.length > 0 ? watchBinanceQuotes(binSyms, handlers) : null,
-          ctSyms.length > 0 ? watchCtraderQuotes(ctSyms, handlers) : null,
-          tvSyms.length > 0 ? watchTradingViewQuotes(tvSyms, handlers) : null,
+        const settled = await Promise.allSettled([
+          binSyms.length > 0 ? watchBinanceQuotes(binSyms, handlers) : Promise.resolve(null),
+          ctSyms.length > 0 ? watchCtraderQuotes(ctSyms, handlers) : Promise.resolve(null),
+          tvSyms.length > 0 ? watchTradingViewQuotes(tvSyms, handlers) : Promise.resolve(null),
         ]);
-        const activeHandles = subHandles.filter(Boolean);
+        const activeHandles = [];
+        let firstErr = null;
+        for (const r of settled) {
+          if (r.status === 'fulfilled' && r.value) activeHandles.push(r.value);
+          else if (r.status === 'rejected' && !firstErr) firstErr = r.reason;
+        }
         const combined = {
           async stop() {
             await Promise.allSettled(activeHandles.map((h) => h.stop()));
           },
         };
-        if (ws.readyState !== 1) {
+        if (ws.readyState !== 1 || st.quoteGen !== myGen) {
           await combined.stop().catch(() => {});
-        } else {
-          st.quoteWatcher = combined;
+          return;
         }
+        if (activeHandles.length === 0) {
+          if (firstErr) {
+            ws.send(JSON.stringify({ type: 'error', message: firstErr?.message || 'Failed to start quote stream' }));
+          }
+          return;
+        }
+        st.quoteWatcher = combined;
       } catch (err) {
-        if (ws.readyState === 1) {
+        if (ws.readyState === 1 && st.quoteGen === myGen) {
           ws.send(JSON.stringify({ type: 'error', message: err?.message || 'Failed to start quote stream' }));
         }
       }
@@ -933,7 +977,7 @@ wss.on('connection', (ws) => {
 });
 
 server.on('upgrade', (req, socket, head) => {
-  const parsed = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const parsed = parseRequestUrl(req);
   if (parsed.pathname === '/ws/market' || parsed.pathname === '/ws/tv') {
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);

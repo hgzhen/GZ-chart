@@ -570,7 +570,27 @@ function ensureStorageHook(): void {
   }
 }
 
+const PAGE_INSTANCE_ID = (() => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `tab-${crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+})();
+
+export function getPageInstanceId(): string {
+  return PAGE_INSTANCE_ID;
+}
+
 let suppressVelaStorageWritesUntil = 0;
+const pendingSuppressedVelaWrites = new Map<string, string | null>();
+
+export function resetSuppressedVelaStorageWrites(): void {
+  pendingSuppressedVelaWrites.clear();
+}
 
 export function suppressSyncedVelaStorageWrites(durationMs = 1000): void {
   suppressVelaStorageWritesUntil = Math.max(
@@ -581,6 +601,39 @@ export function suppressSyncedVelaStorageWrites(durationMs = 1000): void {
 
 export function clearSyncedVelaStorageWriteSuppression(): void {
   suppressVelaStorageWritesUntil = 0;
+  pendingSuppressedVelaWrites.clear();
+}
+
+/**
+ * Ends the Vela storage write suppression window and flushes any writes that arrived
+ * during suppression (preventing user edits made right after a remote sync from being dropped).
+ */
+export function flushSuppressedVelaStorageWrites(): boolean {
+  suppressVelaStorageWritesUntil = 0;
+  if (pendingSuppressedVelaWrites.size === 0 || typeof window === 'undefined') {
+    return false;
+  }
+  const entries = [...pendingSuppressedVelaWrites.entries()];
+  pendingSuppressedVelaWrites.clear();
+  let changed = false;
+  for (const [key, value] of entries) {
+    try {
+      if (value === null) {
+        if (window.localStorage.getItem(key) !== null) {
+          window.localStorage.removeItem(key);
+          notifyStorageChange(key);
+          changed = true;
+        }
+      } else if (window.localStorage.getItem(key) !== value) {
+        window.localStorage.setItem(key, value);
+        notifyStorageChange(key);
+        changed = true;
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return changed;
 }
 
 export function notifySyncedStorageChange(key: string | null | undefined): void {
@@ -597,7 +650,10 @@ export function createSyncedVelaStorage() {
       }
     },
     set(key: string, value: string): void {
-      if (Date.now() < suppressVelaStorageWritesUntil) return;
+      if (Date.now() < suppressVelaStorageWritesUntil) {
+        pendingSuppressedVelaWrites.set(key, value);
+        return;
+      }
       try {
         if (typeof window !== 'undefined') {
           if (window.localStorage.getItem(key) === value) return;
@@ -609,7 +665,10 @@ export function createSyncedVelaStorage() {
       }
     },
     remove(key: string): void {
-      if (Date.now() < suppressVelaStorageWritesUntil) return;
+      if (Date.now() < suppressVelaStorageWritesUntil) {
+        pendingSuppressedVelaWrites.set(key, null);
+        return;
+      }
       try {
         if (typeof window !== 'undefined') {
           if (window.localStorage.getItem(key) === null) return;
@@ -912,27 +971,55 @@ export function applyCloudStateToLocal(
   }
 
   if (typeof window !== 'undefined') {
+    const prevSnapshot = new Map<string, string>();
+    const existingKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (isSyncedStorageKey(k)) {
+        existingKeys.push(k);
+        const val = window.localStorage.getItem(k);
+        if (typeof val === 'string') prevSnapshot.set(k, val);
+      }
+    }
+    const prevTabsRaw = window.localStorage.getItem(WORKSPACE_TABS_KEY);
+    if (typeof prevTabsRaw === 'string') {
+      prevSnapshot.set(WORKSPACE_TABS_KEY, prevTabsRaw);
+    }
+
+    const writtenKeys = new Set<string>();
     suppressStorageHook = true;
     try {
-      const existingKeys: string[] = [];
-      for (let i = 0; i < window.localStorage.length; i += 1) {
-        const k = window.localStorage.key(i);
-        if (isSyncedStorageKey(k)) existingKeys.push(k);
-      }
-      for (const k of existingKeys) {
-        if (!(k in incomingStorage)) {
-          window.localStorage.removeItem(k);
-        }
-      }
       for (const [k, v] of Object.entries(incomingStorage)) {
         if (isSyncedStorageKey(k) && typeof v === 'string') {
           window.localStorage.setItem(k, v);
+          writtenKeys.add(k);
         }
       }
       window.localStorage.setItem(
         WORKSPACE_TABS_KEY,
         JSON.stringify({ tabs: nextTabs, activeTabId: nextActiveTabId })
       );
+      writtenKeys.add(WORKSPACE_TABS_KEY);
+      for (const k of existingKeys) {
+        if (!(k in incomingStorage)) {
+          window.localStorage.removeItem(k);
+        }
+      }
+    } catch (err) {
+      // Transactional rollback: restore all prior synced keys so quota errors never leave mixed state.
+      try {
+        for (const k of writtenKeys) {
+          if (!prevSnapshot.has(k)) {
+            window.localStorage.removeItem(k);
+          }
+        }
+        for (const [k, v] of prevSnapshot.entries()) {
+          window.localStorage.setItem(k, v);
+        }
+      } catch {
+        // ignore secondary rollback failure
+      }
+      throw err;
     } finally {
       suppressStorageHook = false;
     }

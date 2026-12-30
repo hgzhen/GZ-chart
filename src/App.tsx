@@ -11,13 +11,16 @@ import {
   fetchAuthMe,
   fetchSyncMeta,
   fetchSyncState,
+  flushSuppressedVelaStorageWrites,
   getAutoSyncEnabled,
   getLocalSyncMeta,
+  getPageInstanceId,
   hasMeaningfulLocalCustomization,
   loadPreApplyBackup,
   loadSavedWorkspaceTabs,
   logoutAccount,
   pushSyncState,
+  resetSuppressedVelaStorageWrites,
   saveWorkspaceTabs,
   setAutoSyncEnabled,
   subscribeCloudSyncEvents,
@@ -307,6 +310,11 @@ export function App() {
   const syncApplyingTimerRef = useRef<number | null>(null);
   const pointerResumeTimerRef = useRef<number | null>(null);
   const syncDirtyRef = useRef(false);
+  const dirtyDuringApplyRef = useRef(false);
+  const lastAppliedHashRef = useRef<string | null>(null);
+  const appliedRevisionRef = useRef<number>(0);
+  const appliedUidRef = useRef<string | null>(null);
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
   const syncApplyingRef = useRef(false);
   const syncInflightRef = useRef(false);
   const livePullInflightRef = useRef(false);
@@ -461,6 +469,14 @@ export function App() {
     }
   }, []);
 
+  const handleSilentRemotePullRef = useRef<
+    | ((
+        triggerEv?: SyncRemoteEvent | null,
+        opts?: { forceIgnoreRevision?: boolean }
+      ) => Promise<'applied' | 'deferred' | 'noop' | 'error'>)
+    | null
+  >(null);
+
   const pushLocalToCloud = useCallback(
     async (opts?: {
       force?: boolean;
@@ -519,10 +535,17 @@ export function App() {
       setSyncStatus('syncing');
       setSyncError(null);
       try {
+        const pageInstanceId = getPageInstanceId();
+        const baseRevision =
+          appliedUidRef.current === user.id
+            ? appliedRevisionRef.current
+            : meta.lastSyncedUid === user.id
+              ? meta.lastSyncedRevision
+              : 0;
         const res = await pushSyncState({
-          baseRevision: meta.lastSyncedUid === user.id ? meta.lastSyncedRevision : 0,
+          baseRevision,
           force: Boolean(opts?.force),
-          deviceId: meta.deviceId,
+          deviceId: pageInstanceId,
           clientHash: localHash,
           state: localState,
           keepalive: opts?.keepalive,
@@ -530,28 +553,19 @@ export function App() {
 
         if (!res.ok) {
           if (autoSyncEnabledRef.current) {
-            try {
-              const cloud = await fetchSyncState();
-              if (cloud.exists && cloud.state) {
-                applyCloudSnapshot(
-                  user,
-                  cloud.state,
-                  cloud.revision,
-                  cloud.updatedAt,
-                  cloud.clientHash,
-                  {
-                    mode: 'live',
-                    showToast: true,
-                    toastMessage: '检测到云端有更新，已以云端最新为准同步',
-                  }
-                );
-                return true;
-              }
-            } catch {
-              setSyncError('自动拉取云端最新版本失败');
-              setSyncStatus('error');
+            const pullRes = await handleSilentRemotePullRef.current?.(null, {
+              forceIgnoreRevision: true,
+            });
+            if (pullRes === 'applied' || pullRes === 'noop') {
+              return true;
+            }
+            if (pullRes === 'deferred') {
+              setSyncStatus('remote_newer');
               return false;
             }
+            setSyncError('自动拉取云端最新版本失败');
+            setSyncStatus('error');
+            return false;
           }
 
           syncReadyForAutoRef.current = false;
@@ -577,12 +591,27 @@ export function App() {
           return false;
         }
 
+        appliedUidRef.current = user.id;
+        appliedRevisionRef.current = res.revision;
+        lastAppliedHashRef.current = localHash;
         updateLocalSyncMeta({
           lastSyncedUid: user.id,
           lastSyncedRevision: res.revision,
           lastSyncedHash: localHash,
           lastSyncedAt: res.updatedAt,
         });
+        try {
+          syncChannelRef.current?.postMessage({
+            type: 'pushed',
+            uid: user.id,
+            revision: res.revision,
+            updatedAt: res.updatedAt,
+            deviceId: pageInstanceId,
+            clientHash: localHash,
+          });
+        } catch {
+          // ignore BroadcastChannel errors
+        }
         syncReadyForAutoRef.current = true;
         setLastSyncedAt(res.updatedAt);
         setRemoteNewerInfo(null);
@@ -679,15 +708,32 @@ export function App() {
         syncMaxWaitTimerRef.current = null;
       }
       syncDirtyRef.current = false;
+      dirtyDuringApplyRef.current = false;
       pendingRemoteEventRef.current = null;
       setDeferredSyncPending(false);
 
+      let appliedSucceeded = false;
       try {
-        const applied = applyCloudStateToLocal(cloudState, INITIAL_TABS, {
-          preserveViewport,
-          currentActiveTabId: activeTabIdRef.current,
-          saveBackup,
-        });
+        let applied: ReturnType<typeof applyCloudStateToLocal>;
+        try {
+          applied = applyCloudStateToLocal(cloudState, INITIAL_TABS, {
+            preserveViewport,
+            currentActiveTabId: activeTabIdRef.current,
+            saveBackup,
+          });
+        } catch (err) {
+          const msg =
+            err instanceof Error && err.name === 'QuotaExceededError'
+              ? '本地存储空间不足，无法应用云端数据，已自动回滚保留原状态'
+              : '应用云端数据失败，已自动回滚保留原状态';
+          setSyncError(msg);
+          setSyncStatus('error');
+          if (opts?.showToast) {
+            showSyncToast({ message: msg, canUndo: false, switchCloudState: null });
+          }
+          return;
+        }
+        appliedSucceeded = true;
         const pendingDeepLink = mode === 'initial' ? initialDeepLinkRef.current : null;
         if (pendingDeepLink) {
           initialDeepLinkRef.current = null;
@@ -707,6 +753,9 @@ export function App() {
         const postApplyHash = computeStateHash(appliedState);
         const finalHash = preserveViewport ? postApplyHash : cloudHash || postApplyHash;
 
+        appliedUidRef.current = user.id;
+        appliedRevisionRef.current = revision;
+        lastAppliedHashRef.current = finalHash;
         updateLocalSyncMeta({
           lastSyncedUid: user.id,
           lastSyncedRevision: revision,
@@ -737,6 +786,7 @@ export function App() {
         if (canApplyInPlace) {
           if (applied.activeWorkspaceChanged) {
             try {
+              resetSuppressedVelaStorageWrites();
               suppressSyncedVelaStorageWrites(1500);
               ws!.applyState!(applied.activeWorkspaceDoc);
             } catch {
@@ -745,6 +795,7 @@ export function App() {
             }
           }
         } else if (applied.activeWorkspaceChanged || applied.activeTabChanged || !ws) {
+          resetSuppressedVelaStorageWrites();
           suppressSyncedVelaStorageWrites(1500);
           setSyncHydrationSeq((s) => s + 1);
         }
@@ -769,10 +820,28 @@ export function App() {
           });
         }
       } finally {
-        syncApplyingTimerRef.current = window.setTimeout(() => {
-          syncApplyingTimerRef.current = null;
+        if (!appliedSucceeded) {
           syncApplyingRef.current = false;
-        }, 1500);
+        } else {
+          syncApplyingTimerRef.current = window.setTimeout(() => {
+            syncApplyingTimerRef.current = null;
+            syncApplyingRef.current = false;
+            const hadVelaFlush = flushSuppressedVelaStorageWrites();
+            const wasDirty = dirtyDuringApplyRef.current;
+            dirtyDuringApplyRef.current = false;
+            if ((hadVelaFlush || wasDirty) && authUserRef.current && syncReadyForAutoRef.current) {
+              const curState = collectLocalSyncState(
+                tabsRef.current,
+                activeTabIdRef.current,
+                themeRef.current
+              );
+              const curHash = computeStateHash(curState);
+              if (curHash !== lastAppliedHashRef.current) {
+                scheduleAutoSyncRef.current();
+              }
+            }
+          }, 1500);
+        }
       }
     },
     [showSyncToast]
@@ -867,6 +936,9 @@ export function App() {
         }
 
         if (cloud.clientHash && cloud.clientHash === localHash) {
+          appliedUidRef.current = user.id;
+          appliedRevisionRef.current = cloud.revision;
+          lastAppliedHashRef.current = cloud.clientHash;
           updateLocalSyncMeta({
             lastSyncedUid: user.id,
             lastSyncedRevision: cloud.revision,
@@ -883,13 +955,9 @@ export function App() {
           meta.lastSyncedUid === user.id &&
           meta.lastSyncedRevision === cloud.revision
         ) {
+          appliedUidRef.current = user.id;
+          appliedRevisionRef.current = cloud.revision;
           await pushLocalToCloud({ force: false, overrideUser: user });
-          return;
-        }
-
-        if (cloud.deviceId && cloud.deviceId === meta.deviceId) {
-          // Unload keepalive from this same device updated server revision before local meta persisted
-          await pushLocalToCloud({ force: true, overrideUser: user });
           return;
         }
 
@@ -958,7 +1026,11 @@ export function App() {
   }, [runInitialCloudSync]);
 
   const scheduleAutoSync = useCallback(() => {
-    if (!authUserRef.current || !syncReadyForAutoRef.current || syncApplyingRef.current) {
+    if (!authUserRef.current || !syncReadyForAutoRef.current) {
+      return;
+    }
+    if (syncApplyingRef.current) {
+      dirtyDuringApplyRef.current = true;
       return;
     }
     syncDirtyRef.current = true;
@@ -989,9 +1061,12 @@ export function App() {
   scheduleAutoSyncRef.current = scheduleAutoSync;
 
   const handleSilentRemotePull = useCallback(
-    async (triggerEv?: SyncRemoteEvent | null, opts?: { forceIgnoreRevision?: boolean }) => {
+    async (
+      triggerEv?: SyncRemoteEvent | null,
+      opts?: { forceIgnoreRevision?: boolean }
+    ): Promise<'applied' | 'deferred' | 'noop' | 'error'> => {
       const user = authUserRef.current;
-      if (!user || !autoSyncEnabledRef.current) return;
+      if (!user || !autoSyncEnabledRef.current) return 'noop';
       if (isUserBusyForSilentSync()) {
         if (triggerEv) {
           pendingRemoteEventRef.current = triggerEv;
@@ -1004,19 +1079,20 @@ export function App() {
           };
         }
         setDeferredSyncPending(true);
-        return;
+        return 'deferred';
       }
       if (livePullInflightRef.current || syncApplyingRef.current) {
         if (triggerEv) pendingRemoteEventRef.current = triggerEv;
-        return;
+        return 'deferred';
       }
 
       livePullInflightRef.current = true;
       let queuedEvAfter: SyncRemoteEvent | null = null;
+      let outcome: 'applied' | 'deferred' | 'noop' | 'error' = 'noop';
       try {
         const cloud = await fetchSyncState();
-        if (!authUserRef.current || authUserRef.current.id !== user.id) return;
-        if (!cloud.exists || !cloud.state) return;
+        if (!authUserRef.current || authUserRef.current.id !== user.id) return 'noop';
+        if (!cloud.exists || !cloud.state) return 'noop';
 
         if (isUserBusyForSilentSync()) {
           pendingRemoteEventRef.current = {
@@ -1026,7 +1102,7 @@ export function App() {
             clientHash: cloud.clientHash,
           };
           setDeferredSyncPending(true);
-          return;
+          return 'deferred';
         }
 
         flushVelaPersist();
@@ -1051,7 +1127,7 @@ export function App() {
           setSyncStatus('synced');
           pendingRemoteEventRef.current = null;
           setDeferredSyncPending(false);
-          return;
+          return 'applied';
         }
 
         if (
@@ -1075,12 +1151,16 @@ export function App() {
                 ? '已自动同步 Agent 最新绘图与交易操作'
                 : isFromAgentBg
                   ? 'Agent 已更新后台工作区绘图'
-                  : undefined,
+                  : opts?.forceIgnoreRevision
+                    ? '检测到云端有更新，已以云端最新为准同步'
+                    : undefined,
             }
           );
+          outcome = 'applied';
         }
       } catch {
         // ignore transient network failure; fallback poll will retry
+        outcome = 'error';
       } finally {
         livePullInflightRef.current = false;
         const queued = pendingRemoteEventRef.current;
@@ -1098,10 +1178,10 @@ export function App() {
           void handleSilentRemotePullRef.current?.(queuedEvAfter);
         }, 120);
       }
+      return outcome;
     },
     [applyCloudSnapshot, flushVelaPersist, isUserBusyForSilentSync]
   );
-  const handleSilentRemotePullRef = useRef(handleSilentRemotePull);
   handleSilentRemotePullRef.current = handleSilentRemotePull;
 
   const processRemoteMetaEvent = useCallback(
@@ -1114,10 +1194,11 @@ export function App() {
         }
         return;
       }
-      const meta = getLocalSyncMeta();
-      const isSameDevice = Boolean(remote.deviceId && remote.deviceId === meta.deviceId);
-      if (isSameDevice) return;
-      if (meta.lastSyncedUid === user.id && remote.revision <= meta.lastSyncedRevision) {
+      const isSamePage = Boolean(remote.deviceId && remote.deviceId === getPageInstanceId());
+      if (isSamePage) return;
+      const localAppliedRev =
+        appliedUidRef.current === user.id ? appliedRevisionRef.current : 0;
+      if (localAppliedRev > 0 && remote.revision <= localAppliedRev) {
         return;
       }
 
@@ -1171,11 +1252,53 @@ export function App() {
       }
     };
 
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('gzchart-sync-tabs');
+        syncChannelRef.current = bc;
+        bc.onmessage = (ev: MessageEvent) => {
+          const data = ev?.data as
+            | {
+                type?: string;
+                uid?: string;
+                revision?: number;
+                updatedAt?: number;
+                deviceId?: string;
+                clientHash?: string | null;
+              }
+            | undefined;
+          const user = authUserRef.current;
+          if (!data || data.type !== 'pushed' || !user || data.uid !== user.id) return;
+          if (!data.revision || data.deviceId === getPageInstanceId()) return;
+          processRemoteMetaEvent(
+            {
+              revision: data.revision,
+              updatedAt: Number(data.updatedAt || Date.now()),
+              deviceId: data.deviceId || null,
+              clientHash: data.clientHash || null,
+            },
+            'sse_update'
+          );
+        };
+      }
+    } catch {
+      syncChannelRef.current = null;
+    }
+
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       unsubStorage();
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // ignore
+        }
+        if (syncChannelRef.current === bc) syncChannelRef.current = null;
+      }
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('beforeunload', onBeforeUnload);

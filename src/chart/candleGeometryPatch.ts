@@ -48,7 +48,7 @@ export function computeCrispCandleGeometry(
 
   if ((bodyDev - wickDev) % 2 !== 0) {
     const canUp = bodyDev + 1 <= maxBodyDev;
-    const canDown = bodyDev - 1 >= wickDev;
+    const canDown = bodyDev - 1 > wickDev;
     if (canUp && canDown) {
       const distUp = Math.abs(bodyDev + 1 - rawBodyDev);
       const distDown = Math.abs(bodyDev - 1 - rawBodyDev);
@@ -60,7 +60,7 @@ export function computeCrispCandleGeometry(
     }
   }
 
-  const sideDev = (bodyDev - wickDev) / 2;
+  const sideDev = Math.floor((bodyDev - wickDev) / 2);
   return {
     wickX: wickLeftDev / safeDpr,
     wickW: wickDev / safeDpr,
@@ -518,11 +518,47 @@ function patchBackend(backend: BackendRuntime | undefined, patchedBackends: Set<
 export function installCrispCandleGeometry(ws: VelaWorkspace): () => void {
   const patchedBackends = new Set<BackendRuntime>();
   const patchedPorts = new Set<RendererPortRuntime>();
+  const cellMap = new Map<string, { port: RendererPortRuntime; backend?: BackendRuntime }>();
 
-  const patchCell = (cell: { chart?: unknown }) => {
+  const restoreBackend = (backend: BackendRuntime | undefined) => {
+    if (!backend) return;
+    if (backend.__gzOrigEmitCandles) {
+      backend.emitCandles = backend.__gzOrigEmitCandles;
+      delete backend.__gzOrigEmitCandles;
+    }
+    if (backend.__gzOrigDrawCandles) {
+      backend.drawCandles = backend.__gzOrigDrawCandles;
+      delete backend.__gzOrigDrawCandles;
+    }
+    patchedBackends.delete(backend);
+  };
+
+  const restorePort = (port: RendererPortRuntime | undefined) => {
+    if (!port) return;
+    if (port.__gzOrigCreateGeometryBackend) {
+      port.createGeometryBackend = port.__gzOrigCreateGeometryBackend;
+      delete port.__gzOrigCreateGeometryBackend;
+    }
+    if (port.__gzOrigSwapToCanvas2dFallback) {
+      port.swapToCanvas2dFallback = port.__gzOrigSwapToCanvas2dFallback;
+      delete port.__gzOrigSwapToCanvas2dFallback;
+    }
+    patchedPorts.delete(port);
+  };
+
+  const patchCell = (cell: { id?: string; chart?: unknown }) => {
     const port = (cell.chart as unknown as { rendererPort?: RendererPortRuntime } | undefined)
       ?.rendererPort;
     if (!port) return;
+    const cellId = cell.id;
+    if (cellId) {
+      const prev = cellMap.get(cellId);
+      if (prev && prev.port !== port) {
+        restoreBackend(prev.backend);
+        restorePort(prev.port);
+      }
+      cellMap.set(cellId, { port, backend: port.backend });
+    }
     patchedPorts.add(port);
     patchBackend(port.backend, patchedBackends);
 
@@ -530,8 +566,15 @@ export function installCrispCandleGeometry(ws: VelaWorkspace): () => void {
       const origCreate = port.createGeometryBackend;
       port.__gzOrigCreateGeometryBackend = origCreate;
       port.createGeometryBackend = function patchedCreateGeometryBackend() {
+        const prevBackend = this.backend;
         const res = origCreate.call(this);
+        if (prevBackend && prevBackend !== this.backend) {
+          restoreBackend(prevBackend);
+        }
         patchBackend(this.backend, patchedBackends);
+        if (cellId) {
+          cellMap.set(cellId, { port: this, backend: this.backend });
+        }
         return res;
       };
     }
@@ -543,8 +586,15 @@ export function installCrispCandleGeometry(ws: VelaWorkspace): () => void {
       const origSwap = port.swapToCanvas2dFallback;
       port.__gzOrigSwapToCanvas2dFallback = origSwap;
       port.swapToCanvas2dFallback = function patchedSwapToCanvas2dFallback() {
+        const prevBackend = this.backend;
         const res = origSwap.call(this);
+        if (prevBackend && prevBackend !== this.backend) {
+          restoreBackend(prevBackend);
+        }
         patchBackend(this.backend, patchedBackends);
+        if (cellId) {
+          cellMap.set(cellId, { port: this, backend: this.backend });
+        }
         return res;
       };
     }
@@ -562,34 +612,30 @@ export function installCrispCandleGeometry(ws: VelaWorkspace): () => void {
   patchAll();
 
   const wsTyped = ws as unknown as {
-    on?: (evt: string, cb: () => void) => () => void;
+    on?: (evt: string, cb: (payload?: { id?: string; cell?: { id?: string } }) => void) => () => void;
   };
   const unsubCreated = wsTyped.on?.('cell:created', patchAll);
+  const unsubDestroyed = wsTyped.on?.('cell:destroyed', (payload) => {
+    const id = payload?.id || payload?.cell?.id;
+    if (!id) return;
+    const entry = cellMap.get(id);
+    if (!entry) return;
+    restoreBackend(entry.backend);
+    restoreBackend(entry.port.backend);
+    restorePort(entry.port);
+    cellMap.delete(id);
+  });
 
   return () => {
     unsubCreated?.();
-    for (const backend of patchedBackends) {
-      if (backend.__gzOrigEmitCandles) {
-        backend.emitCandles = backend.__gzOrigEmitCandles;
-        delete backend.__gzOrigEmitCandles;
-      }
-      if (backend.__gzOrigDrawCandles) {
-        backend.drawCandles = backend.__gzOrigDrawCandles;
-        delete backend.__gzOrigDrawCandles;
-      }
+    unsubDestroyed?.();
+    for (const backend of [...patchedBackends]) {
+      restoreBackend(backend);
     }
-    for (const port of patchedPorts) {
-      if (port.__gzOrigCreateGeometryBackend) {
-        port.createGeometryBackend = port.__gzOrigCreateGeometryBackend;
-        delete port.__gzOrigCreateGeometryBackend;
-      }
-      if (port.__gzOrigSwapToCanvas2dFallback) {
-        port.swapToCanvas2dFallback = port.__gzOrigSwapToCanvas2dFallback;
-        delete port.__gzOrigSwapToCanvas2dFallback;
-      }
+    for (const port of [...patchedPorts]) {
+      restorePort(port);
       port.scheduler?.invalidate?.(2);
     }
-    patchedBackends.clear();
-    patchedPorts.clear();
+    cellMap.clear();
   };
 }
