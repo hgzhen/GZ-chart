@@ -31,6 +31,8 @@ export const DEFAULT_SYNC_GROUP_OPTIONS: SyncGroupOptions = {
 
 export const SYNC_GROUPS_STORAGE_KEY = 'gzchart-window-sync-groups-v1';
 const CHANNEL_NAME = 'gzchart-window-sync-v1';
+const HEARTBEAT_INTERVAL_MS = 30_000;
+const PEER_STALE_MS = 75_000;
 
 export type WindowSyncMessage =
   | {
@@ -149,6 +151,7 @@ class MultiWindowSyncBus {
   private messageSubs = new Set<(msg: WindowSyncMessage) => void>();
   private countSubs = new Set<(counts: Record<SyncColorGroup, number>) => void>();
   private unloadBound = false;
+  private heartbeatTimer: number | null = null;
 
   private ensureInit() {
     if (this.initialized) return;
@@ -190,6 +193,38 @@ class MultiWindowSyncBus {
       };
       window.addEventListener('pagehide', onExit);
       window.addEventListener('beforeunload', onExit);
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted && this.currentGroup !== 'none') {
+          this.post({
+            type: 'hello',
+            senderId: getWindowSyncId(),
+            group: this.currentGroup,
+          });
+        }
+      });
+    }
+
+    if (this.heartbeatTimer === null) {
+      this.heartbeatTimer = window.setInterval(() => {
+        if (this.currentGroup !== 'none') {
+          this.post({
+            type: 'hello',
+            senderId: getWindowSyncId(),
+            group: this.currentGroup,
+          });
+        }
+        const now = Date.now();
+        let removed = false;
+        for (const [id, peer] of this.peers) {
+          if (now - peer.lastSeen > PEER_STALE_MS) {
+            this.peers.delete(id);
+            removed = true;
+          }
+        }
+        if (removed) {
+          this.emitCounts();
+        }
+      }, HEARTBEAT_INTERVAL_MS);
     }
   }
 

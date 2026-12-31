@@ -390,6 +390,7 @@ export class PaperBrokerStore {
   private listeners = new Set<() => void>();
   private executionListeners = new Set<(ev: PaperExecutionEvent) => void>();
   private snapshot: PaperBrokerSnapshot;
+  private lastPersistedRaw: string | null = null;
 
   constructor(autoLoad = true) {
     if (autoLoad) {
@@ -402,7 +403,10 @@ export class PaperBrokerStore {
     try {
       if (typeof localStorage === 'undefined') return;
       const raw = localStorage.getItem(PAPER_STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) {
+        this.lastPersistedRaw = null;
+        return;
+      }
       const clean = sanitizePaperSnapshot(JSON.parse(raw));
       this.config = clean.config;
       this.balance = clean.balance;
@@ -411,8 +415,22 @@ export class PaperBrokerStore {
       this.closedTrades = [...clean.closedTrades];
       this.lastMarkPriceBySymbol = { ...clean.lastMarkPriceBySymbol };
       this.lastBarTimeBySymbol = { ...clean.lastBarTimeBySymbol };
+      this.lastPersistedRaw = raw;
     } catch {
       // ignore corrupted storage
+    }
+  }
+
+  private syncLatestFromStorageBeforeMutate(): void {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const raw = localStorage.getItem(PAPER_STORAGE_KEY);
+      if (raw && raw !== this.lastPersistedRaw) {
+        this.load();
+        this.snapshot = this.buildSnapshot();
+      }
+    } catch {
+      // ignore storage errors
     }
   }
 
@@ -428,7 +446,9 @@ export class PaperBrokerStore {
         lastMarkPriceBySymbol: this.snapshot.lastMarkPriceBySymbol,
         lastBarTimeBySymbol: this.snapshot.lastBarTimeBySymbol,
       };
-      localStorage.setItem(PAPER_STORAGE_KEY, JSON.stringify(toStore));
+      const serialized = JSON.stringify(toStore);
+      localStorage.setItem(PAPER_STORAGE_KEY, serialized);
+      this.lastPersistedRaw = serialized;
       notifySyncedStorageChange(PAPER_STORAGE_KEY);
     } catch {
       // ignore quota failures
@@ -614,6 +634,7 @@ export class PaperBrokerStore {
     time?: number;
     note?: string;
   }): { ok: boolean; error?: string; position?: PaperPosition } {
+    this.syncLatestFromStorageBeforeMutate();
     const symbol = normalizePaperSymbol(params.symbol);
     if (!symbol) return { ok: false, error: '未选择交易品种。' };
     if (!Number.isFinite(params.price) || params.price <= 0) {
@@ -709,6 +730,7 @@ export class PaperBrokerStore {
     time?: number;
     note?: string;
   }): { ok: boolean; error?: string; order?: PaperPendingOrder } {
+    this.syncLatestFromStorageBeforeMutate();
     const symbol = normalizePaperSymbol(params.symbol);
     if (!symbol) return { ok: false, error: '未选择交易品种。' };
     if (!Number.isFinite(params.price) || params.price <= 0) {
@@ -957,6 +979,7 @@ export class PaperBrokerStore {
    * Only persists to localStorage/cloud-sync when an order fills or position closes.
    */
   onLiveBar(symbol: string, bar: PaperBar): { triggeredEvents: PaperExecutionEvent[] } {
+    this.syncLatestFromStorageBeforeMutate();
     const norm = normalizePaperSymbol(symbol);
     if (!norm || !Number.isFinite(bar.close) || bar.close <= 0) {
       return { triggeredEvents: [] };
@@ -999,6 +1022,7 @@ export class PaperBrokerStore {
     bars: readonly PaperBar[],
     explicitBaseline?: number
   ): { filled: number; closed: number } {
+    this.syncLatestFromStorageBeforeMutate();
     const norm = normalizePaperSymbol(symbol);
     if (!norm || !Array.isArray(bars) || bars.length === 0) {
       return { filled: 0, closed: 0 };
@@ -1109,6 +1133,7 @@ export class PaperBrokerStore {
     tp: number | undefined,
     currentPrice?: number
   ): { ok: boolean; error?: string } {
+    this.syncLatestFromStorageBeforeMutate();
     const pos = this.positions.find((p) => p.id === id);
     if (!pos) return { ok: false, error: '仓位不存在。' };
     const norm = normalizePaperSymbol(pos.symbol);
@@ -1146,6 +1171,7 @@ export class PaperBrokerStore {
     id: string,
     currentPrice?: number
   ): { ok: boolean; error?: string } {
+    this.syncLatestFromStorageBeforeMutate();
     const pos = this.positions.find((p) => p.id === id);
     if (!pos) return { ok: false, error: '仓位不存在。' };
     const norm = normalizePaperSymbol(pos.symbol);
@@ -1168,6 +1194,7 @@ export class PaperBrokerStore {
     exitTime = Date.now(),
     reason: ExitReason = 'Manual'
   ): PaperClosedTrade | null {
+    this.syncLatestFromStorageBeforeMutate();
     const idx = this.positions.findIndex((p) => p.id === id);
     if (idx < 0 || !Number.isFinite(exitPrice) || exitPrice <= 0) return null;
     const pos = this.positions[idx];
@@ -1205,6 +1232,7 @@ export class PaperBrokerStore {
     remainingQty?: number;
     movedSlToBreakeven?: boolean;
   } {
+    this.syncLatestFromStorageBeforeMutate();
     const pos = this.positions.find((p) => p.id === id);
     if (!pos) return { ok: false, error: '仓位不存在。' };
     if (!Number.isFinite(exitPrice) || exitPrice <= 0) {
@@ -1329,6 +1357,7 @@ export class PaperBrokerStore {
     getExitPrice: (posSymbol: string) => number | undefined,
     exitTime = Date.now()
   ): number {
+    this.syncLatestFromStorageBeforeMutate();
     const normFilter = symbol ? normalizePaperSymbol(symbol) : null;
     let count = 0;
     const remaining: PaperPosition[] = [];
@@ -1361,6 +1390,7 @@ export class PaperBrokerStore {
   }
 
   reversePosition(id: string, price: number, time = Date.now()): { ok: boolean; error?: string } {
+    this.syncLatestFromStorageBeforeMutate();
     const pos = this.positions.find((p) => p.id === id);
     if (!pos) return { ok: false, error: '仓位不存在。' };
     if (!Number.isFinite(price) || price <= 0) return { ok: false, error: '价格无效。' };
@@ -1401,6 +1431,7 @@ export class PaperBrokerStore {
   }
 
   cancelPendingOrder(id: string): void {
+    this.syncLatestFromStorageBeforeMutate();
     const next = this.pendingOrders.filter((o) => o.id !== id);
     if (next.length !== this.pendingOrders.length) {
       this.pendingOrders = next;
@@ -1409,6 +1440,7 @@ export class PaperBrokerStore {
   }
 
   updateConfig(patch: Partial<PaperAccountConfig>): void {
+    this.syncLatestFromStorageBeforeMutate();
     const prevInitial = this.config.initialBalance;
     const next: PaperAccountConfig = {
       initialBalance:
@@ -1451,6 +1483,7 @@ export class PaperBrokerStore {
   }
 
   resetAccount(newInitialBalance?: number): void {
+    this.syncLatestFromStorageBeforeMutate();
     const initial =
       newInitialBalance !== undefined && Number.isFinite(newInitialBalance) && newInitialBalance > 0
         ? newInitialBalance
@@ -1744,5 +1777,10 @@ export const paperBroker = new PaperBrokerStore(true);
 if (typeof window !== 'undefined') {
   window.addEventListener('gz:cloud-sync-applied', () => {
     paperBroker.reloadFromStorage();
+  });
+  window.addEventListener('storage', (e) => {
+    if (e.key === PAPER_STORAGE_KEY) {
+      paperBroker.reloadFromStorage();
+    }
   });
 }

@@ -525,8 +525,55 @@ export function App() {
 
   const tabsInitMountedRef = useRef(false);
   const fromStorageEventRef = useRef(false);
-  const [closedTabUndo, setClosedTabUndo] = useState<ClosedTabUndoSnapshot | null>(null);
-  const closedTabUndoTimerRef = useRef<number | null>(null);
+  const lastLocalMarketRef = useRef<{ tabId: string; symbol: string; timeframe: string } | null>(null);
+  const [closedTabUndoStack, setClosedTabUndoStack] = useState<ClosedTabUndoSnapshot[]>([]);
+  const closedTabUndoStackRef = useRef<ClosedTabUndoSnapshot[]>([]);
+  closedTabUndoStackRef.current = closedTabUndoStack;
+  const pendingTabCleanupTimersRef = useRef<Map<string, number>>(new Map());
+
+  const cancelPendingTabCleanup = useCallback((tabId: string) => {
+    const timer = pendingTabCleanupTimersRef.current.get(tabId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      pendingTabCleanupTimersRef.current.delete(tabId);
+    }
+  }, []);
+
+  const invalidateUndoEntry = useCallback(
+    (tabId: string) => {
+      cancelPendingTabCleanup(tabId);
+      setClosedTabUndoStack((prev) =>
+        prev.some((e) => e.tab.id === tabId) ? prev.filter((e) => e.tab.id !== tabId) : prev
+      );
+    },
+    [cancelPendingTabCleanup]
+  );
+
+  const clearWorkspaceLocalStorage = useCallback((tabId: string) => {
+    if (typeof window === 'undefined' || !tabId) return;
+    for (const key of getWorkspaceStorageKeys(tabId)) {
+      try {
+        window.localStorage.removeItem(key);
+      } catch {
+        // ignore storage cleanup errors
+      }
+    }
+  }, []);
+
+  const finalizeClosedTabCleanup = useCallback(
+    (tabId: string) => {
+      cancelPendingTabCleanup(tabId);
+      setClosedTabUndoStack((prev) =>
+        prev.some((e) => e.tab.id === tabId) ? prev.filter((e) => e.tab.id !== tabId) : prev
+      );
+      const stillInMem = tabsRef.current.some((t) => t.id === tabId);
+      const stillInDisk = loadSavedWorkspaceTabs(INITIAL_TABS).tabs.some((t) => t.id === tabId);
+      if (!stillInMem && !stillInDisk) {
+        clearWorkspaceLocalStorage(tabId);
+      }
+    },
+    [cancelPendingTabCleanup, clearWorkspaceLocalStorage]
+  );
 
   useEffect(() => {
     try {
@@ -555,6 +602,9 @@ export function App() {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== WORKSPACE_TABS_KEY) return;
       const synced = loadSavedWorkspaceTabs(INITIAL_TABS);
+      for (const t of synced.tabs) {
+        invalidateUndoEntry(t.id);
+      }
       const currentSerialized = JSON.stringify(tabsRef.current);
       const nextSerialized = JSON.stringify(synced.tabs);
       if (currentSerialized !== nextSerialized) {
@@ -568,15 +618,26 @@ export function App() {
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [invalidateUndoEntry]);
 
   useEffect(() => {
-    return () => {
-      if (closedTabUndoTimerRef.current !== null) {
-        window.clearTimeout(closedTabUndoTimerRef.current);
+    const flushPendingDeletes = () => {
+      const pendingIds = Array.from(pendingTabCleanupTimersRef.current.keys());
+      for (const tabId of pendingIds) {
+        cancelPendingTabCleanup(tabId);
+        const stillInMem = tabsRef.current.some((t) => t.id === tabId);
+        const stillInDisk = loadSavedWorkspaceTabs(INITIAL_TABS).tabs.some((t) => t.id === tabId);
+        if (!stillInMem && !stillInDisk) {
+          clearWorkspaceLocalStorage(tabId);
+        }
       }
     };
-  }, []);
+    window.addEventListener('beforeunload', flushPendingDeletes);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingDeletes);
+      flushPendingDeletes();
+    };
+  }, [cancelPendingTabCleanup, clearWorkspaceLocalStorage]);
 
   const flushVelaPersist = useCallback(() => {
     const wsAny = wsRef.current as unknown as { persistNow?: () => void } | null;
@@ -674,8 +735,12 @@ export function App() {
             const pullRes = await handleSilentRemotePullRef.current?.(null, {
               forceIgnoreRevision: true,
             });
-            if (pullRes === 'applied' || pullRes === 'noop') {
+            if (pullRes === 'noop') {
               return true;
+            }
+            if (pullRes === 'applied') {
+              // Cloud replaced pending local edits; do not report local push as succeeded.
+              return false;
             }
             if (pullRes === 'deferred') {
               setSyncStatus('remote_newer');
@@ -880,6 +945,9 @@ export function App() {
           lastSyncedHash: finalHash,
           lastSyncedAt: updatedAt,
         });
+        for (const t of applied.tabs) {
+          invalidateUndoEntry(t.id);
+        }
         tabsRef.current = applied.tabs;
         activeTabIdRef.current = applied.activeTabId;
         themeRef.current = applied.theme;
@@ -1233,6 +1301,9 @@ export function App() {
         const meta = getLocalSyncMeta();
 
         if (cloud.clientHash && cloud.clientHash === localHash) {
+          appliedUidRef.current = user.id;
+          appliedRevisionRef.current = cloud.revision;
+          lastAppliedHashRef.current = cloud.clientHash;
           updateLocalSyncMeta({
             lastSyncedUid: user.id,
             lastSyncedRevision: cloud.revision,
@@ -1245,12 +1316,13 @@ export function App() {
           setSyncStatus('synced');
           pendingRemoteEventRef.current = null;
           setDeferredSyncPending(false);
-          return 'applied';
+          return 'noop';
         }
 
+        const pageAppliedRev = appliedUidRef.current === user.id ? appliedRevisionRef.current : 0;
         if (
           opts?.forceIgnoreRevision ||
-          cloud.revision > meta.lastSyncedRevision ||
+          cloud.revision > Math.max(meta.lastSyncedRevision, pageAppliedRev) ||
           meta.lastSyncedUid !== user.id
         ) {
           const isFromAgentActive = cloud.deviceId === 'agent-mcp';
@@ -1644,15 +1716,28 @@ export function App() {
   const handleMarketChange = useCallback(
     (info: ActiveMarketInfo) => {
       setMarketInfo(info);
-      setTabs((prev) => {
-        const cur = prev.find((t) => t.id === activeTabId);
-        if (!cur || (cur.symbol === info.symbol && cur.timeframe === info.timeframe)) {
-          return prev;
-        }
-        return prev.map((t) =>
-          t.id === activeTabId ? { ...t, symbol: info.symbol, timeframe: info.timeframe } : t
-        );
-      });
+      const last = lastLocalMarketRef.current;
+      if (
+        !last ||
+        last.tabId !== activeTabId ||
+        last.symbol !== info.symbol ||
+        last.timeframe !== info.timeframe
+      ) {
+        lastLocalMarketRef.current = {
+          tabId: activeTabId,
+          symbol: info.symbol,
+          timeframe: info.timeframe,
+        };
+        setTabs((prev) => {
+          const cur = prev.find((t) => t.id === activeTabId);
+          if (!cur || (cur.symbol === info.symbol && cur.timeframe === info.timeframe)) {
+            return prev;
+          }
+          return prev.map((t) =>
+            t.id === activeTabId ? { ...t, symbol: info.symbol, timeframe: info.timeframe } : t
+          );
+        });
+      }
       refreshScriptIndicators();
     },
     [activeTabId, refreshScriptIndicators]
@@ -2442,14 +2527,15 @@ export function App() {
     );
   }, []);
 
-  const handleToggleSyncOption = useCallback(
-    (group: SyncColorGroup, key: keyof SyncGroupOptions) => {
+  const handleSetSyncOption = useCallback(
+    (group: SyncColorGroup, key: keyof SyncGroupOptions, value: boolean) => {
       setSyncGroupsConfig((prev) => {
+        if (prev[group][key] === value) return prev;
         const next: SyncGroupsConfig = {
           ...prev,
           [group]: {
             ...prev[group],
-            [key]: !prev[group][key],
+            [key]: value,
           },
         };
         saveSyncGroupsConfig(next);
@@ -2459,14 +2545,29 @@ export function App() {
     []
   );
 
-  const clearWorkspaceLocalStorage = useCallback((tabId: string) => {
-    if (typeof window === 'undefined' || !tabId) return;
-    for (const key of getWorkspaceStorageKeys(tabId)) {
-      try {
-        window.localStorage.removeItem(key);
-      } catch {
-        // ignore storage cleanup errors
+  const copyWorkspaceLocalStorage = useCallback((srcId: string, dstId: string): boolean => {
+    if (typeof window === 'undefined' || !srcId || !dstId) return false;
+    const srcKeys = getWorkspaceStorageKeys(srcId);
+    const dstKeys = getWorkspaceStorageKeys(dstId);
+    const writtenKeys: string[] = [];
+    try {
+      for (let i = 0; i < srcKeys.length; i += 1) {
+        const val = window.localStorage.getItem(srcKeys[i]);
+        if (val !== null) {
+          window.localStorage.setItem(dstKeys[i], val);
+          writtenKeys.push(dstKeys[i]);
+        }
       }
+      return true;
+    } catch {
+      for (const k of writtenKeys) {
+        try {
+          window.localStorage.removeItem(k);
+        } catch {
+          // ignore rollback errors
+        }
+      }
+      return false;
     }
   }, []);
 
@@ -2501,53 +2602,71 @@ export function App() {
     );
   }, []);
 
-  const handleDuplicateWorkspaceTab = useCallback((id: string) => {
-    const currentTabs = tabsRef.current;
-    const idx = currentTabs.findIndex((t) => t.id === id);
-    if (idx === -1) return;
-    const src = currentTabs[idx];
-    const newId = makeNewTabId();
-    const dupName = src.name.trim() ? `${src.name.trim()} 副本`.slice(0, 32) : '';
-    const srcKeys = getWorkspaceStorageKeys(src.id);
-    const dstKeys = getWorkspaceStorageKeys(newId);
-    for (let i = 0; i < srcKeys.length; i += 1) {
-      try {
-        const val = window.localStorage.getItem(srcKeys[i]);
-        if (val !== null) {
-          window.localStorage.setItem(dstKeys[i], val);
-        }
-      } catch {
-        // ignore storage copy errors
+  const handleDuplicateWorkspaceTab = useCallback(
+    (id: string) => {
+      const currentTabs = tabsRef.current;
+      const idx = currentTabs.findIndex((t) => t.id === id);
+      if (idx === -1) return;
+      const src = currentTabs[idx];
+      if (id === activeTabIdRef.current) {
+        flushVelaPersist();
       }
-    }
-    const newTab: WorkspaceTab = {
-      id: newId,
-      name: dupName,
-      symbol: src.symbol,
-      timeframe: src.timeframe,
-      ...(src.syncGroup ? { syncGroup: src.syncGroup } : {}),
-    };
-    const nextTabs = [...currentTabs.slice(0, idx + 1), newTab, ...currentTabs.slice(idx + 1)];
-    setTabs(nextTabs);
-    setActiveTabId(newId);
-  }, []);
+      const newId = makeNewTabId();
+      if (!copyWorkspaceLocalStorage(src.id, newId)) {
+        showSyncToast({ message: '复制标签页失败：本地存储空间不足', canUndo: false });
+        return;
+      }
+      const dupName = src.name.trim() ? `${src.name.trim()} 副本`.slice(0, 32) : '';
+      const newTab: WorkspaceTab = {
+        id: newId,
+        name: dupName,
+        symbol: src.symbol,
+        timeframe: src.timeframe,
+        ...(src.syncGroup ? { syncGroup: src.syncGroup } : {}),
+      };
+      const nextTabs = [...currentTabs.slice(0, idx + 1), newTab, ...currentTabs.slice(idx + 1)];
+      saveWorkspaceTabs(nextTabs, newId);
+      setTabs(nextTabs);
+      setActiveTabId(newId);
+    },
+    [flushVelaPersist, copyWorkspaceLocalStorage, showSyncToast]
+  );
 
   const handleOpenTabInNewWindow = useCallback(
     (tabId: string) => {
       const currentTabs = tabsRef.current;
-      const target = currentTabs.find((t) => t.id === tabId);
-      if (target && normalizeSyncGroupId(target.syncGroup) === 'none') {
-        const nextTabs = currentTabs.map((t) =>
-          t.id === tabId ? { ...t, syncGroup: 'blue' as SyncGroupId } : t
-        );
-        saveWorkspaceTabs(nextTabs, activeTabIdRef.current);
-        setTabs(nextTabs);
-      } else {
-        saveWorkspaceTabs(currentTabs, activeTabIdRef.current);
+      const idx = currentTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1) return;
+      const src = currentTabs[idx];
+      if (tabId === activeTabIdRef.current) {
+        flushVelaPersist();
       }
-      openWindowForTab(tabId);
+      const rawGroup = normalizeSyncGroupId(src.syncGroup);
+      const group: SyncColorGroup = rawGroup === 'none' ? 'blue' : rawGroup;
+      const newId = makeNewTabId();
+      if (!copyWorkspaceLocalStorage(src.id, newId)) {
+        showSyncToast({ message: '打开独立窗口失败：无法复制工作区快照', canUndo: false });
+        return;
+      }
+      const clonedTab: WorkspaceTab = {
+        id: newId,
+        name: src.name.trim() ? `${src.name.trim()} · 副屏`.slice(0, 32) : '',
+        symbol: src.symbol,
+        timeframe: src.timeframe,
+        syncGroup: group,
+      };
+      const updatedSrc = src.syncGroup === group ? src : { ...src, syncGroup: group };
+      const nextTabs = [
+        ...currentTabs.slice(0, idx),
+        updatedSrc,
+        clonedTab,
+        ...currentTabs.slice(idx + 1),
+      ];
+      saveWorkspaceTabs(nextTabs, activeTabIdRef.current);
+      setTabs(nextTabs);
+      openWindowForTab(newId);
     },
-    [openWindowForTab]
+    [flushVelaPersist, copyWorkspaceLocalStorage, openWindowForTab, showSyncToast]
   );
 
   const handleOpenNewWindow = useCallback(() => {
@@ -2574,6 +2693,10 @@ export function App() {
       const idx = tabs.findIndex((t) => t.id === id);
       if (idx === -1) return;
       const closingTab = tabs[idx];
+      if (activeTabId === id) {
+        flushVelaPersist();
+        suppressSyncedVelaStorageWrites(800);
+      }
       const storageEntries: Record<string, string> = {};
       for (const key of getWorkspaceStorageKeys(id)) {
         try {
@@ -2585,54 +2708,66 @@ export function App() {
           // ignore snapshot errors
         }
       }
-      if (closedTabUndoTimerRef.current !== null) {
-        window.clearTimeout(closedTabUndoTimerRef.current);
-      }
-      setClosedTabUndo({ tab: closingTab, index: idx, storageEntries });
-      closedTabUndoTimerRef.current = window.setTimeout(() => {
-        closedTabUndoTimerRef.current = null;
-        setClosedTabUndo(null);
-      }, 8000);
 
-      if (activeTabId === id) {
-        suppressSyncedVelaStorageWrites(800);
-      }
+      cancelPendingTabCleanup(id);
+      const timer = window.setTimeout(() => {
+        finalizeClosedTabCleanup(id);
+      }, 8000);
+      pendingTabCleanupTimersRef.current.set(id, timer);
+
+      setClosedTabUndoStack((prev) => {
+        const filtered = prev.filter((e) => e.tab.id !== id);
+        const nextStack = [...filtered, { tab: closingTab, index: idx, storageEntries }];
+        while (nextStack.length > 5) {
+          const evicted = nextStack.shift();
+          if (evicted) {
+            window.setTimeout(() => finalizeClosedTabCleanup(evicted.tab.id), 0);
+          }
+        }
+        return nextStack;
+      });
+
       const next = tabs.filter((t) => t.id !== id);
       if (activeTabId === id && next.length > 0) {
         const fallback = next[Math.min(idx, next.length - 1)] ?? next[0];
         setActiveTabId(fallback.id);
       }
       setTabs(next);
-      clearWorkspaceLocalStorage(id);
-      window.setTimeout(() => {
-        clearWorkspaceLocalStorage(id);
-      }, 120);
     },
-    [tabs, activeTabId, clearWorkspaceLocalStorage]
+    [tabs, activeTabId, flushVelaPersist, cancelPendingTabCleanup, finalizeClosedTabCleanup]
   );
 
   const handleUndoCloseTab = useCallback(() => {
-    if (!closedTabUndo) return;
-    if (closedTabUndoTimerRef.current !== null) {
-      window.clearTimeout(closedTabUndoTimerRef.current);
-      closedTabUndoTimerRef.current = null;
+    const stack = closedTabUndoStackRef.current;
+    if (stack.length === 0) return;
+    const entry = stack[stack.length - 1];
+    cancelPendingTabCleanup(entry.tab.id);
+    setClosedTabUndoStack((prev) => prev.filter((e) => e.tab.id !== entry.tab.id));
+
+    // P1-04 guard: never overwrite newer data if this tab was restored externally/from cloud.
+    const existsInMem = tabsRef.current.some((t) => t.id === entry.tab.id);
+    const existsInDisk = loadSavedWorkspaceTabs(INITIAL_TABS).tabs.some((t) => t.id === entry.tab.id);
+    if (existsInMem || existsInDisk) {
+      setActiveTabId(entry.tab.id);
+      return;
     }
-    const { tab, index, storageEntries } = closedTabUndo;
-    for (const [key, value] of Object.entries(storageEntries)) {
+
+    for (const [key, value] of Object.entries(entry.storageEntries)) {
       try {
-        window.localStorage.setItem(key, value);
+        if (window.localStorage.getItem(key) === null) {
+          window.localStorage.setItem(key, value);
+        }
       } catch {
         // ignore restore errors
       }
     }
     setTabs((prev) => {
-      if (prev.some((t) => t.id === tab.id)) return prev;
-      const insertAt = Math.min(Math.max(0, index), prev.length);
-      return [...prev.slice(0, insertAt), tab, ...prev.slice(insertAt)];
+      if (prev.some((t) => t.id === entry.tab.id)) return prev;
+      const insertAt = Math.min(Math.max(0, entry.index), prev.length);
+      return [...prev.slice(0, insertAt), entry.tab, ...prev.slice(insertAt)];
     });
-    setActiveTabId(tab.id);
-    setClosedTabUndo(null);
-  }, [closedTabUndo]);
+    setActiveTabId(entry.tab.id);
+  }, [cancelPendingTabCleanup]);
 
   return (
     <div className={`of-app-root${isFullscreen ? ' of-app-root--fullscreen' : ''}`}>
@@ -2650,7 +2785,7 @@ export function App() {
         onOpenTabInNewWindow={handleOpenTabInNewWindow}
         onOpenNewWindow={handleOpenNewWindow}
         onSetTabSyncGroup={handleSetTabSyncGroup}
-        onToggleSyncOption={handleToggleSyncOption}
+        onSetSyncOption={handleSetSyncOption}
       />
 
       <WorkspaceTabStrip
@@ -3076,39 +3211,36 @@ export function App() {
         </div>
       )}
 
-      {closedTabUndo && (
-        <div className="of-tab-undo-toast" role="status" data-testid="tab-undo-toast">
-          <span>
-            已关闭标签页「
-            {closedTabUndo.tab.name.trim() ||
-              closedTabUndo.tab.symbol.split(':').pop() ||
-              '图表'}
-            」
-          </span>
-          <button
-            type="button"
-            className="of-tab-undo-btn"
-            data-testid="tab-undo-btn"
-            onClick={handleUndoCloseTab}
-          >
-            撤销
-          </button>
-          <button
-            type="button"
-            className="of-tab-undo-close"
-            aria-label="关闭提示"
-            onClick={() => {
-              if (closedTabUndoTimerRef.current !== null) {
-                window.clearTimeout(closedTabUndoTimerRef.current);
-                closedTabUndoTimerRef.current = null;
-              }
-              setClosedTabUndo(null);
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
+      {closedTabUndoStack.length > 0 && (() => {
+        const topUndo = closedTabUndoStack[closedTabUndoStack.length - 1];
+        return (
+          <div className="of-tab-undo-toast" role="status" data-testid="tab-undo-toast">
+            <span>
+              已关闭标签页「
+              {topUndo.tab.name.trim() ||
+                topUndo.tab.symbol.split(':').pop() ||
+                '图表'}
+              」{closedTabUndoStack.length > 1 ? `（待撤销 ${closedTabUndoStack.length} 个）` : ''}
+            </span>
+            <button
+              type="button"
+              className="of-tab-undo-btn"
+              data-testid="tab-undo-btn"
+              onClick={handleUndoCloseTab}
+            >
+              撤销
+            </button>
+            <button
+              type="button"
+              className="of-tab-undo-close"
+              aria-label="关闭提示"
+              onClick={() => finalizeClosedTabCleanup(topUndo.tab.id)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 }

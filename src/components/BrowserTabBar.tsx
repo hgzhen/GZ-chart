@@ -26,7 +26,7 @@ export interface BrowserTabBarProps {
   onOpenTabInNewWindow: (id: string) => void;
   onOpenNewWindow: () => void;
   onSetTabSyncGroup: (tabId: string, group: SyncGroupId) => void;
-  onToggleSyncOption: (group: SyncColorGroup, key: keyof SyncGroupOptions) => void;
+  onSetSyncOption: (group: SyncColorGroup, key: keyof SyncGroupOptions, value: boolean) => void;
 }
 
 const SYNC_TOGGLE_ITEMS: ReadonlyArray<{ key: keyof SyncGroupOptions; label: string }> = [
@@ -94,7 +94,7 @@ export function BrowserTabBar({
   onOpenTabInNewWindow,
   onOpenNewWindow,
   onSetTabSyncGroup,
-  onToggleSyncOption,
+  onSetSyncOption,
 }: BrowserTabBarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -247,6 +247,7 @@ export function BrowserTabBar({
                   startRename(tab);
                 }}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (isEditing) return;
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -512,11 +513,12 @@ export function BrowserTabBar({
                     data-testid={`tab-ctx-toggle-${key}`}
                     onClick={(e) => {
                       e.stopPropagation();
+                      const nextVal = !checked;
                       if (ctxGroup === 'none') {
                         onSetTabSyncGroup(ctxTab.id, 'blue');
-                        onToggleSyncOption('blue', key);
+                        onSetSyncOption('blue', key, nextVal);
                       } else {
-                        onToggleSyncOption(ctxGroup, key);
+                        onSetSyncOption(ctxGroup, key, nextVal);
                       }
                     }}
                   >

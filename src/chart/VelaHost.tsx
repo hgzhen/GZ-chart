@@ -16,6 +16,7 @@ import {
   DEFAULT_SYNC_GROUP_OPTIONS,
   getWindowSyncId,
   multiWindowSyncBus,
+  type SyncColorGroup,
   type SyncGroupId,
   type SyncGroupOptions,
 } from './multiWindowSync';
@@ -198,6 +199,7 @@ export function VelaHost({
   syncGroupRef.current = syncGroup;
   const syncOptionsRef = useRef<SyncGroupOptions>(syncOptions);
   syncOptionsRef.current = syncOptions;
+  const cancelPendingSyncRafsRef = useRef<(() => void) | null>(null);
   const posCtlRef = useRef<SplitPositionController | null>(null);
 
   const onWorkspaceReadyRef = useRef(onWorkspaceReady);
@@ -559,7 +561,8 @@ export function VelaHost({
     let lastBroadcastTimeframe = ws.active?.timeframe || initialTimeframe;
     let remoteSymbolGuard: { value: string; until: number } | null = null;
     let remoteTimeframeGuard: { value: string; until: number } | null = null;
-    let remoteViewportGuardUntil = 0;
+    let remoteViewportGuard: { from: number; to: number; eps: number; until: number } | null = null;
+    let lastCrosshairSenderId: string | null = null;
 
     const clearAllGhostCrosshairs = () => {
       const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
@@ -578,26 +581,24 @@ export function VelaHost({
       const now = Date.now();
       if (sym !== lastBroadcastSymbol) {
         lastBroadcastSymbol = sym;
-        if (group !== 'none' && opts.symbol) {
-          const suppressed =
-            remoteSymbolGuard !== null &&
-            now < remoteSymbolGuard.until &&
-            sameTvSymbol(sym, remoteSymbolGuard.value);
-          if (!suppressed) {
-            multiWindowSyncBus.broadcastSymbol(group, sym);
-          }
+        const guardMatches =
+          remoteSymbolGuard !== null &&
+          now < remoteSymbolGuard.until &&
+          sameTvSymbol(sym, remoteSymbolGuard.value);
+        remoteSymbolGuard = null;
+        if (!guardMatches && group !== 'none' && opts.symbol) {
+          multiWindowSyncBus.broadcastSymbol(group, sym);
         }
       }
       if (tf !== lastBroadcastTimeframe) {
         lastBroadcastTimeframe = tf;
-        if (group !== 'none' && opts.timeframe) {
-          const suppressed =
-            remoteTimeframeGuard !== null &&
-            now < remoteTimeframeGuard.until &&
-            tf === remoteTimeframeGuard.value;
-          if (!suppressed) {
-            multiWindowSyncBus.broadcastTimeframe(group, tf);
-          }
+        const guardMatches =
+          remoteTimeframeGuard !== null &&
+          now < remoteTimeframeGuard.until &&
+          tf === remoteTimeframeGuard.value;
+        remoteTimeframeGuard = null;
+        if (!guardMatches && group !== 'none' && opts.timeframe) {
+          multiWindowSyncBus.broadcastTimeframe(group, tf);
         }
       }
     };
@@ -714,11 +715,27 @@ export function VelaHost({
 
     bindActiveCell();
 
-    let pendingCrosshair: { time: number; price: number | null; symbol: string } | null = null;
+    let pendingCrosshair: { group: SyncColorGroup; time: number; price: number | null; symbol: string } | null = null;
     let crosshairRaf: number | null = null;
-    let pendingViewport: { from: number; to: number } | null = null;
+    let pendingViewport: { group: SyncColorGroup; range: { from: number; to: number } } | null = null;
     let viewportRaf: number | null = null;
     const syncCellUnsubs = new Map<string, { chart: unknown; unsub: () => void }>();
+
+    const cancelPendingSyncRafs = () => {
+      if (crosshairRaf !== null) {
+        window.cancelAnimationFrame(crosshairRaf);
+        crosshairRaf = null;
+      }
+      pendingCrosshair = null;
+      if (viewportRaf !== null) {
+        window.cancelAnimationFrame(viewportRaf);
+        viewportRaf = null;
+      }
+      pendingViewport = null;
+      remoteViewportGuard = null;
+      lastCrosshairSenderId = null;
+    };
+    cancelPendingSyncRafsRef.current = cancelPendingSyncRafs;
 
     const flushCrosshair = () => {
       crosshairRaf = null;
@@ -726,18 +743,18 @@ export function VelaHost({
       pendingCrosshair = null;
       if (!payload) return;
       const group = syncGroupRef.current;
-      if (group === 'none' || !syncOptionsRef.current.crosshair) return;
-      multiWindowSyncBus.broadcastCrosshair(group, payload.time, payload.price, payload.symbol);
+      if (group === 'none' || group !== payload.group || !syncOptionsRef.current.crosshair) return;
+      multiWindowSyncBus.broadcastCrosshair(payload.group, payload.time, payload.price, payload.symbol);
     };
 
     const flushViewport = () => {
       viewportRaf = null;
-      const range = pendingViewport;
+      const payload = pendingViewport;
       pendingViewport = null;
-      if (!range) return;
+      if (!payload) return;
       const group = syncGroupRef.current;
-      if (group === 'none' || !syncOptionsRef.current.viewport) return;
-      multiWindowSyncBus.broadcastViewport(group, range);
+      if (group === 'none' || group !== payload.group || !syncOptionsRef.current.viewport) return;
+      multiWindowSyncBus.broadcastViewport(payload.group, payload.range);
     };
 
     const bindSyncCells = () => {
@@ -766,6 +783,7 @@ export function VelaHost({
             return;
           }
           pendingCrosshair = {
+            group,
             time: ev.time,
             price: ev.paneKind === 'price' ? (ev.price ?? null) : null,
             symbol: cell.symbol || '',
@@ -778,9 +796,17 @@ export function VelaHost({
           if (cell.id !== ws.active?.id) return;
           const group = syncGroupRef.current;
           if (group === 'none' || !syncOptionsRef.current.viewport) return;
-          if (Date.now() < remoteViewportGuardUntil) return;
           if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to)) return;
-          pendingViewport = { from: range.from, to: range.to };
+          if (remoteViewportGuard !== null) {
+            const g = remoteViewportGuard;
+            const within =
+              Date.now() < g.until &&
+              Math.abs(range.from - g.from) <= g.eps &&
+              Math.abs(range.to - g.to) <= g.eps;
+            remoteViewportGuard = null;
+            if (within) return;
+          }
+          pendingViewport = { group, range: { from: range.from, to: range.to } };
           if (viewportRaf === null) {
             viewportRaf = window.requestAnimationFrame(flushViewport);
           }
@@ -800,7 +826,11 @@ export function VelaHost({
     const unsubSyncMessages = multiWindowSyncBus.subscribeMessages((msg) => {
       if (msg.senderId === getWindowSyncId()) return;
       if (msg.type === 'bye') {
-        clearAllGhostCrosshairs();
+        const sameGroup = Boolean(msg.group && msg.group === syncGroupRef.current);
+        if (msg.senderId === lastCrosshairSenderId || sameGroup) {
+          lastCrosshairSenderId = null;
+          clearAllGhostCrosshairs();
+        }
         return;
       }
       const myGroup = syncGroupRef.current;
@@ -808,6 +838,7 @@ export function VelaHost({
       const opts = syncOptionsRef.current;
       if (msg.type === 'crosshair') {
         if (!opts.crosshair) return;
+        lastCrosshairSenderId = msg.time === null ? null : msg.senderId;
         const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
         for (const c of cells) {
           try {
@@ -843,6 +874,11 @@ export function VelaHost({
       }
       if (msg.type === 'viewport') {
         if (!opts.viewport || !ws.active) return;
+        if (viewportRaf !== null) {
+          window.cancelAnimationFrame(viewportRaf);
+          viewportRaf = null;
+        }
+        pendingViewport = null;
         const cur = ws.active.chart.getVisibleRange();
         const tfMs = estimateTimeframeMs(ws.active.timeframe || '5');
         const eps = Number.isFinite(tfMs) && tfMs > 0 ? tfMs / 2 : 0;
@@ -851,7 +887,12 @@ export function VelaHost({
           Math.abs(cur.from - msg.range.from) > eps ||
           Math.abs(cur.to - msg.range.to) > eps
         ) {
-          remoteViewportGuardUntil = Date.now() + 250;
+          remoteViewportGuard = {
+            from: msg.range.from,
+            to: msg.range.to,
+            eps,
+            until: Date.now() + 250,
+          };
           try {
             ws.active.chart.setVisibleRange(msg.range);
           } catch {
@@ -1070,8 +1111,8 @@ export function VelaHost({
       dialogObserver.disconnect();
       replayUnsubs.forEach((u) => u());
       activeCellUnsub?.();
-      if (crosshairRaf !== null) window.cancelAnimationFrame(crosshairRaf);
-      if (viewportRaf !== null) window.cancelAnimationFrame(viewportRaf);
+      cancelPendingSyncRafsRef.current = null;
+      cancelPendingSyncRafs();
       for (const entry of syncCellUnsubs.values()) entry.unsub();
       syncCellUnsubs.clear();
       unsubSyncMessages();
@@ -1149,6 +1190,7 @@ export function VelaHost({
   }, [theme]);
 
   useEffect(() => {
+    cancelPendingSyncRafsRef.current?.();
     const ws = wsRef.current;
     if (!ws) return;
     const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];

@@ -32,13 +32,38 @@ const WEBVIEW2_BACKGROUND_ARGS: &str = "--autoplay-policy=no-user-gesture-requir
 static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
 static RENDER_PAUSED_MAP: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
 static NEXT_WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
-static LAST_RELOAD_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_RELOAD_MS_MAP: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 
 #[derive(Clone)]
 struct WindowLaunchContext {
     base_url: Url,
     cfg: config::AppConfig,
     user_data_dir: PathBuf,
+}
+
+fn last_reload_ms_map() -> &'static Mutex<HashMap<String, u64>> {
+    LAST_RELOAD_MS_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn should_throttle_reload(label: &str, now_ms: u64) -> bool {
+    if now_ms == 0 {
+        return false;
+    }
+    if let Ok(mut map) = last_reload_ms_map().lock() {
+        if let Some(prev) = map.get(label).copied() {
+            if now_ms.saturating_sub(prev) < 250 {
+                return true;
+            }
+        }
+        map.insert(label.to_string(), now_ms);
+    }
+    false
+}
+
+fn clear_window_reload_throttle(label: &str) {
+    if let Ok(mut map) = last_reload_ms_map().lock() {
+        map.remove(label);
+    }
 }
 
 fn render_paused_map() -> &'static Mutex<HashMap<String, bool>> {
@@ -176,12 +201,8 @@ fn reload_main_webview(window: &WebviewWindow) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    if now_ms > 0 {
-        let prev = LAST_RELOAD_MS.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev) < 250 {
-            return;
-        }
-        LAST_RELOAD_MS.store(now_ms, Ordering::Relaxed);
+    if should_throttle_reload(window.label(), now_ms) {
+        return;
     }
 
     #[cfg(target_os = "windows")]
@@ -355,8 +376,16 @@ fn configure_windows_webview2(window: &WebviewWindow, ctx: WindowLaunchContext) 
                         return Ok(());
                     };
 
+                    if let titlebar::TitlebarAction::NewWindow(query) = action {
+                        // Spawn off the WebView2 WebMessageReceived callback to avoid Tauri/WebView2 deadlock.
+                        let app_handle = win_for_msg_outer.app_handle().clone();
+                        let ctx_msg = ctx.clone();
+                        let url = titlebar::build_window_url(&ctx_msg.base_url, query.as_deref());
+                        spawn_chart_window_async(app_handle, url, ctx_msg);
+                        return Ok(());
+                    }
+
                     let win_action = win_for_msg_outer.clone();
-                    let ctx_msg = ctx.clone();
                     let _ = win_for_msg_outer.run_on_main_thread(move || match action {
                         titlebar::TitlebarAction::StartDrag => {
                             let _ = win_action.start_dragging();
@@ -385,22 +414,23 @@ fn configure_windows_webview2(window: &WebviewWindow, ctx: WindowLaunchContext) 
                         titlebar::TitlebarAction::QueryState => {
                             sync_titlebar_state(&win_action);
                         }
-                        titlebar::TitlebarAction::NewWindow(query) => {
-                            let seq = NEXT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
-                            let label = format!("win-{seq}");
-                            let url = titlebar::build_window_url(&ctx_msg.base_url, query.as_deref());
-                            if let Err(err) =
-                                spawn_chart_window(win_action.app_handle(), &label, url, &ctx_msg, false)
-                            {
-                                eprintln!("[GZchart] Failed to spawn window {label}: {err}");
-                            }
-                        }
+                        titlebar::TitlebarAction::NewWindow(_) => {}
                     });
 
                     Ok(())
                 })),
                 &mut msg_token,
             );
+        }
+    });
+}
+
+fn spawn_chart_window_async(app: AppHandle, url: Url, ctx: WindowLaunchContext) {
+    std::thread::spawn(move || {
+        let seq = NEXT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
+        let label = format!("win-{seq}");
+        if let Err(err) = spawn_chart_window(&app, &label, url, &ctx, false) {
+            eprintln!("[GZchart] Failed to spawn window {label}: {err}");
         }
     });
 }
@@ -445,6 +475,7 @@ fn spawn_chart_window(
         }
         WindowEvent::Destroyed => {
             clear_window_render_paused(&label_owned);
+            clear_window_reload_throttle(&label_owned);
         }
         WindowEvent::Resized(_) => {
             let minimized = win_for_events.is_minimized().unwrap_or(false);
@@ -515,12 +546,11 @@ fn setup_tray(
         .on_menu_event(move |app, event| match event.id().as_ref() {
             MENU_SHOW_HIDE => toggle_all_visibility(app),
             MENU_NEW_WINDOW => {
-                let seq = NEXT_WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
-                let label = format!("win-{seq}");
-                let url = launch_ctx.base_url.clone();
-                if let Err(err) = spawn_chart_window(app, &label, url, &launch_ctx, false) {
-                    eprintln!("[GZchart] Failed to spawn window {label}: {err}");
-                }
+                spawn_chart_window_async(
+                    app.clone(),
+                    launch_ctx.base_url.clone(),
+                    launch_ctx.clone(),
+                );
             }
             MENU_ALWAYS_ON_TOP => {
                 let next = !ALWAYS_ON_TOP.load(Ordering::Relaxed);
@@ -675,6 +705,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(window_state_flags())
+                .with_filter(|label| label == MAIN_WINDOW_LABEL)
                 .build(),
         )
         .plugin(
@@ -734,5 +765,21 @@ mod tests {
         assert!(WEBVIEW2_BACKGROUND_ARGS.contains("--disable-background-timer-throttling"));
         assert!(!WEBVIEW2_BACKGROUND_ARGS.contains("--disable-renderer-backgrounding"));
         assert!(!WEBVIEW2_BACKGROUND_ARGS.contains("--disable-backgrounding-occluded-windows"));
+    }
+
+    #[test]
+    fn reload_throttle_is_isolated_per_window_and_cleared_on_destroy() {
+        let a = "test-reload-a";
+        let b = "test-reload-b";
+        super::clear_window_reload_throttle(a);
+        super::clear_window_reload_throttle(b);
+        assert!(!super::should_throttle_reload(a, 1000));
+        assert!(super::should_throttle_reload(a, 1100));
+        assert!(!super::should_throttle_reload(b, 1100));
+        assert!(!super::should_throttle_reload(a, 1300));
+        super::clear_window_reload_throttle(a);
+        assert!(!super::should_throttle_reload(a, 1350));
+        super::clear_window_reload_throttle(a);
+        super::clear_window_reload_throttle(b);
     }
 }
