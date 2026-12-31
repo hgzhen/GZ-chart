@@ -13,6 +13,11 @@
     'label',
     '[role="button"]',
     '[role="menuitem"]',
+    '[role="tab"]',
+    '.of-browser-tab',
+    '.of-browser-tabbar-btn',
+    '.of-browser-tabbar-actions',
+    '.of-tab-ctx-menu',
     '.of-ws-dropdown',
     '.of-auth-dropdown',
     '.of-auth-menu',
@@ -22,6 +27,7 @@
 
   var isMaximized = false;
   var isFullscreen = false;
+  var isSecondaryWindow = false;
   var lastDragDownTs = 0;
   var lastDragX = 0;
   var lastDragY = 0;
@@ -41,6 +47,17 @@
       // Ignore bridge unavailability during early teardown.
     }
   }
+
+  window.__gzchartDesktop = {
+    isDesktop: true,
+    openNewWindow: function (query) {
+      if (typeof query === 'string' && query.length > 0 && query.charAt(0) === '?') {
+        post('new_window:' + query);
+      } else {
+        post('new_window');
+      }
+    }
+  };
 
   function svgEl(pathMarkup) {
     var span = document.createElement('span');
@@ -160,9 +177,9 @@
         post('toggle_maximize');
       });
     } else {
-      btn.title = '关闭（隐藏到托盘）';
-      btn.setAttribute('aria-label', '关闭');
+      btn.setAttribute('data-gz-tb-close-btn', '1');
       btn.appendChild(closeIcon());
+      updateCloseButtonVisual(btn);
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
         post('close');
@@ -170,6 +187,19 @@
     }
 
     return btn;
+  }
+
+  function updateCloseButtonVisual(btn) {
+    var label = isSecondaryWindow ? '关闭此窗口' : '关闭（隐藏到托盘）';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+
+  function refreshCloseButtons() {
+    var btns = document.querySelectorAll('[data-gz-tb-close-btn="1"]');
+    for (var i = 0; i < btns.length; i++) {
+      updateCloseButtonVisual(btns[i]);
+    }
   }
 
   function updateMaxButtonVisual(btn) {
@@ -198,6 +228,9 @@
     var style = document.createElement('style');
     style.id = 'gz-desktop-titlebar-style';
     style.textContent = [
+      '.of-browser-tabbar.gz-desktop-integrated { padding-right: 0 !important; }',
+      '.of-browser-tabbar.gz-desktop-integrated .gz-tb-controls, .of-browser-tabbar.gz-desktop-integrated .gz-tb-btn { height: 36px; }',
+      '.of-browser-tabbar.gz-desktop-integrated .gz-tb-divider { margin: 0 2px 0 4px; }',
       '.of-ws-strip.gz-desktop-integrated { padding-right: 0 !important; }',
       '.of-ws-strip.gz-desktop-integrated .of-ws-trigger { max-width: 260px; }',
       '.gz-tb-divider { width: 1px; height: 16px; margin: 0 2px 0 4px; background: var(--of-border, rgba(255,255,255,0.14)); flex-shrink: 0; }',
@@ -273,13 +306,21 @@
     ensureStyles();
     ensureTopResizeHandle();
 
-    var strip = document.querySelector('.of-ws-strip');
-    var stripRight = strip && strip.querySelector('.of-ws-strip-right');
+    var tabbar = document.querySelector('.of-browser-tabbar');
+    var tabbarRight = tabbar && tabbar.querySelector('.of-browser-tabbar-right');
+    var wsStrip = document.querySelector('.of-ws-strip');
+    var wsStripRight = wsStrip && wsStrip.querySelector('.of-ws-strip-right');
+    var strip = tabbar && tabbarRight ? tabbar : wsStrip;
+    var stripRight = tabbar && tabbarRight ? tabbarRight : wsStripRight;
     var collapsedBar = document.querySelector('.of-ws-strip-collapsed-bar');
 
     if (strip && stripRight) {
       removeById('gz-tb-fallback');
       removeById('gz-tb-collapsed-controls');
+
+      if (wsStrip && strip !== wsStrip) {
+        wsStrip.classList.remove('gz-desktop-integrated');
+      }
 
       if (!strip.classList.contains('gz-desktop-integrated')) {
         strip.classList.add('gz-desktop-integrated');
@@ -336,6 +377,7 @@
     }
 
     refreshMaxButtons();
+    refreshCloseButtons();
   }
 
   function scheduleReconcile() {
@@ -346,14 +388,19 @@
     });
   }
 
-  window.__gzchartDesktopSyncState = function (maximized, fullscreen) {
+  window.__gzchartDesktopSyncState = function (maximized, fullscreen, isSecondary) {
     isMaximized = !!maximized;
     isFullscreen = !!fullscreen;
+    if (typeof isSecondary !== 'undefined') {
+      isSecondaryWindow = !!isSecondary;
+    }
     if (document.body) {
       document.body.classList.toggle('gz-desktop-maximized', isMaximized);
       document.body.classList.toggle('gz-desktop-fullscreen', isFullscreen);
+      document.body.classList.toggle('gz-desktop-secondary', isSecondaryWindow);
     }
     refreshMaxButtons();
+    refreshCloseButtons();
   };
 
   function onKeyDownFallback(e) {

@@ -6,11 +6,19 @@ import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 import zhHans from '@luxalgo/vela/locales/zh-Hans';
 import {
   createTradingViewProviders,
+  estimateTimeframeMs,
   sameTvSymbol,
   setReplayHistoryAnchor,
   toFullTvSymbol,
   tvPriceBus,
 } from './tradingViewProvider';
+import {
+  DEFAULT_SYNC_GROUP_OPTIONS,
+  getWindowSyncId,
+  multiWindowSyncBus,
+  type SyncGroupId,
+  type SyncGroupOptions,
+} from './multiWindowSync';
 import {
   ensurePineStatePersistenceRegistered,
   installPinePersistenceLifecycle,
@@ -82,6 +90,11 @@ export interface HostReplayState {
   intervalMs: number;
 }
 
+export interface TopbarPortalTargets {
+  leftActionsEl: HTMLElement | null;
+  themeEl: HTMLElement | null;
+}
+
 interface VelaHostProps {
   theme: 'dark' | 'light';
   persistKey: string;
@@ -89,8 +102,12 @@ interface VelaHostProps {
   initialTimeframe?: string;
   pickingReplayCut?: boolean;
   replaySpeedMs?: number;
+  syncGroup?: SyncGroupId;
+  syncOptions?: SyncGroupOptions;
   replayExtenderRef?: MutableRefObject<ReplayExtenderHandle | null>;
   historicalJumpRef?: MutableRefObject<HistoricalJumpManager | null>;
+  topbarSlotRef?: MutableRefObject<HTMLDivElement | null>;
+  onTopbarPortalsChange?: (targets: TopbarPortalTargets) => void;
   onWorkspaceReady: (ws: VelaWorkspace) => void;
   onMarketChange: (info: ActiveMarketInfo) => void;
   onThemeChangeFromChart: (theme: 'dark' | 'light') => void;
@@ -142,8 +159,12 @@ export function VelaHost({
   initialTimeframe = '5',
   pickingReplayCut = false,
   replaySpeedMs = 1000,
+  syncGroup = 'none',
+  syncOptions = DEFAULT_SYNC_GROUP_OPTIONS,
   replayExtenderRef,
   historicalJumpRef,
+  topbarSlotRef,
+  onTopbarPortalsChange,
   onWorkspaceReady,
   onMarketChange,
   onThemeChangeFromChart,
@@ -173,6 +194,10 @@ export function VelaHost({
   pickingReplayCutRef.current = pickingReplayCut;
   const replaySpeedMsRef = useRef(replaySpeedMs);
   replaySpeedMsRef.current = replaySpeedMs;
+  const syncGroupRef = useRef<SyncGroupId>(syncGroup);
+  syncGroupRef.current = syncGroup;
+  const syncOptionsRef = useRef<SyncGroupOptions>(syncOptions);
+  syncOptionsRef.current = syncOptions;
   const posCtlRef = useRef<SplitPositionController | null>(null);
 
   const onWorkspaceReadyRef = useRef(onWorkspaceReady);
@@ -209,6 +234,8 @@ export function VelaHost({
   onEditPersonalIndicatorRef.current = onEditPersonalIndicator;
   const onNewPersonalIndicatorRef = useRef(onNewPersonalIndicator);
   onNewPersonalIndicatorRef.current = onNewPersonalIndicator;
+  const onTopbarPortalsChangeRef = useRef(onTopbarPortalsChange);
+  onTopbarPortalsChangeRef.current = onTopbarPortalsChange;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -250,6 +277,10 @@ export function VelaHost({
       storage: createSyncedVelaStorage(),
       locale: 'zh-Hans',
       sync: { viewport: true },
+      topbar: {
+        left: ['symbol', 'compare', 'timeframes', 'style', 'indicators'],
+        right: ['undo-redo', 'layout', 'actions', 'screenshot', 'fullscreen'],
+      },
       upColor: bootTheme === 'dark' ? '#089981' : '#067765',
       downColor: bootTheme === 'dark' ? '#f23645' : '#c22b37',
       engines: {
@@ -293,8 +324,64 @@ export function VelaHost({
         makeButton?: (svg: string, title: string, onClick: () => void) => HTMLButtonElement;
       };
       syncRows?: () => Array<{ id: string; label: string; checked: boolean }>;
-      topbar?: { setLayout?: (id: string) => void };
+      root?: HTMLElement;
+      topbar?: { el?: HTMLElement; setLayout?: (id: string) => void };
     };
+
+    // Hoist Vela's native topbar into the unified full-width top strip and expose React portal slots
+    const slotEl = topbarSlotRef?.current ?? null;
+    const hostedTopbarEl = wsAny.topbar?.el ?? null;
+    let portalSepEl: HTMLSpanElement | null = null;
+    let leftActionsPortalEl: HTMLDivElement | null = null;
+    let themePortalEl: HTMLDivElement | null = null;
+
+    const mirrorVelaThemeAttr = () => {
+      if (!slotEl) return;
+      const themedRoot =
+        (wsAny.root?.hasAttribute?.('data-vela-theme') ? wsAny.root : null) ??
+        el.querySelector('[data-vela-theme]');
+      const attrVal = themedRoot?.getAttribute('data-vela-theme');
+      if (attrVal) {
+        slotEl.setAttribute('data-vela-theme', attrVal);
+      } else {
+        slotEl.removeAttribute('data-vela-theme');
+      }
+    };
+
+    if (slotEl && hostedTopbarEl) {
+      slotEl.replaceChildren(hostedTopbarEl);
+      mirrorVelaThemeAttr();
+
+      const rightGroup = hostedTopbarEl.querySelector('.vela-topbar-right');
+      portalSepEl = document.createElement('span');
+      portalSepEl.className = 'vela-sep of-tb-action-sep';
+      portalSepEl.setAttribute('aria-hidden', 'true');
+
+      leftActionsPortalEl = document.createElement('div');
+      leftActionsPortalEl.className = 'of-tb-left-actions';
+
+      if (rightGroup) {
+        hostedTopbarEl.insertBefore(portalSepEl, rightGroup);
+        hostedTopbarEl.insertBefore(leftActionsPortalEl, rightGroup);
+      } else {
+        hostedTopbarEl.appendChild(portalSepEl);
+        hostedTopbarEl.appendChild(leftActionsPortalEl);
+      }
+
+      themePortalEl = document.createElement('div');
+      themePortalEl.className = 'of-tb-theme-slot';
+      const fsBtn = rightGroup?.querySelector('.vela-widget-fullscreen');
+      if (rightGroup && fsBtn) {
+        rightGroup.insertBefore(themePortalEl, fsBtn);
+      } else if (rightGroup) {
+        rightGroup.appendChild(themePortalEl);
+      }
+
+      onTopbarPortalsChangeRef.current?.({
+        leftActionsEl: leftActionsPortalEl,
+        themeEl: themePortalEl,
+      });
+    }
 
     // Expose "Sync Time (Pan & Zoom)" in Vela's built-in Layout Sync menu and default it ON once
     const vpInitFlag = `gzchart-vp-sync-init:${persistKey}`;
@@ -468,18 +555,68 @@ export function VelaHost({
       onThemeChangeRef.current(mode);
     };
 
+    let lastBroadcastSymbol = ws.active?.symbol || initialSymbol;
+    let lastBroadcastTimeframe = ws.active?.timeframe || initialTimeframe;
+    let remoteSymbolGuard: { value: string; until: number } | null = null;
+    let remoteTimeframeGuard: { value: string; until: number } | null = null;
+    let remoteViewportGuardUntil = 0;
+
+    const clearAllGhostCrosshairs = () => {
+      const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+      for (const c of cells) {
+        try {
+          c.chart.renderer.setExternalCrosshair?.(null, null);
+        } catch {
+          // ignore if cell is mid-destroy
+        }
+      }
+    };
+
+    const maybeBroadcastActiveMarket = (sym: string, tf: string) => {
+      const group = syncGroupRef.current;
+      const opts = syncOptionsRef.current;
+      const now = Date.now();
+      if (sym !== lastBroadcastSymbol) {
+        lastBroadcastSymbol = sym;
+        if (group !== 'none' && opts.symbol) {
+          const suppressed =
+            remoteSymbolGuard !== null &&
+            now < remoteSymbolGuard.until &&
+            sameTvSymbol(sym, remoteSymbolGuard.value);
+          if (!suppressed) {
+            multiWindowSyncBus.broadcastSymbol(group, sym);
+          }
+        }
+      }
+      if (tf !== lastBroadcastTimeframe) {
+        lastBroadcastTimeframe = tf;
+        if (group !== 'none' && opts.timeframe) {
+          const suppressed =
+            remoteTimeframeGuard !== null &&
+            now < remoteTimeframeGuard.until &&
+            tf === remoteTimeframeGuard.value;
+          if (!suppressed) {
+            multiWindowSyncBus.broadcastTimeframe(group, tf);
+          }
+        }
+      }
+    };
+
     const syncActiveInfo = () => {
       const cell = ws.active;
       if (!cell) return;
       const chart = cell.chart;
       const sym = cell.symbol || initialSymbol;
+      const tf = cell.timeframe || initialTimeframe;
       setReplayOverlaySymbol(sym);
       setPositionLabelSymbol(sym);
       const livePrice = tvPriceBus.getLatestPrice(sym);
 
+      maybeBroadcastActiveMarket(sym, tf);
+
       onMarketChangeRef.current({
         symbol: sym,
-        timeframe: cell.timeframe || initialTimeframe,
+        timeframe: tf,
         priceStyle: (chart.renderer?.get?.('priceStyle') as string) || 'candles',
         lastPrice: livePrice,
       });
@@ -561,16 +698,168 @@ export function VelaHost({
         if (type) posCtl.cancelArm(false);
       });
 
+      const u7 = cell.chart.on('market:changed', () => {
+        syncActiveInfo();
+      });
+
       activeCellUnsub = () => {
         u1?.();
         u2?.();
         u4?.();
         u5?.();
         u6?.();
+        u7?.();
       };
     };
 
     bindActiveCell();
+
+    let pendingCrosshair: { time: number; price: number | null; symbol: string } | null = null;
+    let crosshairRaf: number | null = null;
+    let pendingViewport: { from: number; to: number } | null = null;
+    let viewportRaf: number | null = null;
+    const syncCellUnsubs = new Map<string, { chart: unknown; unsub: () => void }>();
+
+    const flushCrosshair = () => {
+      crosshairRaf = null;
+      const payload = pendingCrosshair;
+      pendingCrosshair = null;
+      if (!payload) return;
+      const group = syncGroupRef.current;
+      if (group === 'none' || !syncOptionsRef.current.crosshair) return;
+      multiWindowSyncBus.broadcastCrosshair(group, payload.time, payload.price, payload.symbol);
+    };
+
+    const flushViewport = () => {
+      viewportRaf = null;
+      const range = pendingViewport;
+      pendingViewport = null;
+      if (!range) return;
+      const group = syncGroupRef.current;
+      if (group === 'none' || !syncOptionsRef.current.viewport) return;
+      multiWindowSyncBus.broadcastViewport(group, range);
+    };
+
+    const bindSyncCells = () => {
+      const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+      const liveIds = new Set(cells.map((c) => c.id));
+      for (const [id, entry] of syncCellUnsubs) {
+        if (!liveIds.has(id)) {
+          entry.unsub();
+          syncCellUnsubs.delete(id);
+        }
+      }
+      for (const cell of cells) {
+        const existing = syncCellUnsubs.get(cell.id);
+        if (existing && existing.chart === cell.chart) continue;
+        existing?.unsub();
+        const offCross = cell.chart.renderer.onCrosshairMove((ev) => {
+          const group = syncGroupRef.current;
+          if (group === 'none' || !syncOptionsRef.current.crosshair) return;
+          if (ev.time === null || typeof ev.time !== 'number') {
+            if (crosshairRaf !== null) {
+              window.cancelAnimationFrame(crosshairRaf);
+              crosshairRaf = null;
+            }
+            pendingCrosshair = null;
+            multiWindowSyncBus.broadcastCrosshair(group, null, null, cell.symbol || '');
+            return;
+          }
+          pendingCrosshair = {
+            time: ev.time,
+            price: ev.paneKind === 'price' ? (ev.price ?? null) : null,
+            symbol: cell.symbol || '',
+          };
+          if (crosshairRaf === null) {
+            crosshairRaf = window.requestAnimationFrame(flushCrosshair);
+          }
+        });
+        const offViewport = cell.chart.on('viewport:changed', (range) => {
+          if (cell.id !== ws.active?.id) return;
+          const group = syncGroupRef.current;
+          if (group === 'none' || !syncOptionsRef.current.viewport) return;
+          if (Date.now() < remoteViewportGuardUntil) return;
+          if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to)) return;
+          pendingViewport = { from: range.from, to: range.to };
+          if (viewportRaf === null) {
+            viewportRaf = window.requestAnimationFrame(flushViewport);
+          }
+        });
+        syncCellUnsubs.set(cell.id, {
+          chart: cell.chart,
+          unsub: () => {
+            offCross?.();
+            offViewport?.();
+          },
+        });
+      }
+    };
+
+    bindSyncCells();
+
+    const unsubSyncMessages = multiWindowSyncBus.subscribeMessages((msg) => {
+      if (msg.senderId === getWindowSyncId()) return;
+      if (msg.type === 'bye') {
+        clearAllGhostCrosshairs();
+        return;
+      }
+      const myGroup = syncGroupRef.current;
+      if (myGroup === 'none' || !('group' in msg) || msg.group !== myGroup) return;
+      const opts = syncOptionsRef.current;
+      if (msg.type === 'crosshair') {
+        if (!opts.crosshair) return;
+        const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+        for (const c of cells) {
+          try {
+            if (msg.time === null) {
+              c.chart.renderer.setExternalCrosshair?.(null, null);
+            } else {
+              const comparable = Boolean(msg.symbol && c.symbol && sameTvSymbol(c.symbol, msg.symbol));
+              c.chart.renderer.setExternalCrosshair?.(msg.time, comparable ? (msg.price ?? null) : null);
+            }
+          } catch {
+            // ignore if cell is mid-destroy
+          }
+        }
+        return;
+      }
+      if (msg.type === 'symbol') {
+        if (!opts.symbol || !ws.active) return;
+        const curSym = ws.active.symbol || '';
+        if (sameTvSymbol(curSym, msg.symbol)) return;
+        remoteSymbolGuard = { value: msg.symbol, until: Date.now() + 2000 };
+        lastBroadcastSymbol = msg.symbol;
+        ws.active.setSymbol(msg.symbol);
+        return;
+      }
+      if (msg.type === 'timeframe') {
+        if (!opts.timeframe || !ws.active) return;
+        const curTf = ws.active.timeframe || '';
+        if (curTf === msg.timeframe) return;
+        remoteTimeframeGuard = { value: msg.timeframe, until: Date.now() + 2000 };
+        lastBroadcastTimeframe = msg.timeframe;
+        ws.active.setTimeframe(msg.timeframe);
+        return;
+      }
+      if (msg.type === 'viewport') {
+        if (!opts.viewport || !ws.active) return;
+        const cur = ws.active.chart.getVisibleRange();
+        const tfMs = estimateTimeframeMs(ws.active.timeframe || '5');
+        const eps = Number.isFinite(tfMs) && tfMs > 0 ? tfMs / 2 : 0;
+        if (
+          !cur ||
+          Math.abs(cur.from - msg.range.from) > eps ||
+          Math.abs(cur.to - msg.range.to) > eps
+        ) {
+          remoteViewportGuardUntil = Date.now() + 250;
+          try {
+            ws.active.chart.setVisibleRange(msg.range);
+          } catch {
+            // ignore if range invalid for symbol
+          }
+        }
+      }
+    });
 
     const tryMountSettingsTemplates = (node: Element | null) => {
       if (!(node instanceof HTMLElement)) return;
@@ -642,6 +931,7 @@ export function VelaHost({
         boundActiveChart = null;
       }
       bindActiveCell();
+      bindSyncCells();
     });
     bind('cell:priceStyle', syncActiveInfo);
     const syncBackgroundRenderSuspend = () => {
@@ -666,12 +956,14 @@ export function VelaHost({
     });
     bind('layout:changed', () => {
       bindActiveCell();
+      bindSyncCells();
       scheduleSuspendSync();
     });
     document.addEventListener('visibilitychange', syncBackgroundRenderSuspend);
     window.addEventListener(CLOUD_SYNC_APPLIED_EVENT, scheduleSuspendSync);
     bind('cell:created', () => {
       bindActiveCell();
+      bindSyncCells();
       syncBackgroundRenderSuspend();
     });
     syncBackgroundRenderSuspend();
@@ -679,6 +971,7 @@ export function VelaHost({
       onFullscreenChangeRef.current(Boolean(payload?.on));
     });
     bind('theme:changed', () => {
+      mirrorVelaThemeAttr();
       const t = (ws as unknown as { theme?: string }).theme;
       if (t === 'dark' || t === 'light') {
         syncThemeFromInternal(t);
@@ -777,10 +1070,28 @@ export function VelaHost({
       dialogObserver.disconnect();
       replayUnsubs.forEach((u) => u());
       activeCellUnsub?.();
+      if (crosshairRaf !== null) window.cancelAnimationFrame(crosshairRaf);
+      if (viewportRaf !== null) window.cancelAnimationFrame(viewportRaf);
+      for (const entry of syncCellUnsubs.values()) entry.unsub();
+      syncCellUnsubs.clear();
+      unsubSyncMessages();
+      clearAllGhostCrosshairs();
+      if (syncGroupRef.current !== 'none') {
+        multiWindowSyncBus.broadcastCrosshair(syncGroupRef.current, null, null, '');
+      }
       unsubPrice();
       unsubs.forEach((u) => u());
       onFullscreenChangeRef.current(false);
       setReplayHistoryAnchor(null);
+      if (slotEl) {
+        onTopbarPortalsChangeRef.current?.({ leftActionsEl: null, themeEl: null });
+        portalSepEl?.remove();
+        leftActionsPortalEl?.remove();
+        themePortalEl?.remove();
+        if (hostedTopbarEl && hostedTopbarEl.parentNode === slotEl) {
+          hostedTopbarEl.remove();
+        }
+      }
       ws.destroy();
       wsRef.current = null;
     };
@@ -819,12 +1130,36 @@ export function VelaHost({
       appliedThemeRef.current = theme;
       suppressConfigSaveUntilRef.current = Date.now() + 250;
       ws.setTheme(theme);
+      const slotEl = topbarSlotRef?.current ?? null;
+      const wsRoot = (ws as unknown as { root?: HTMLElement }).root;
+      if (slotEl) {
+        const themedRoot =
+          (wsRoot?.hasAttribute?.('data-vela-theme') ? wsRoot : null) ??
+          containerRef.current?.querySelector('[data-vela-theme]');
+        const attrVal = themedRoot?.getAttribute('data-vela-theme');
+        if (attrVal) {
+          slotEl.setAttribute('data-vela-theme', attrVal);
+        }
+      }
       const cfg = ws.active?.chart.renderer.getConfig() as unknown as Record<string, unknown> | undefined;
       persistActiveStyle({ mode: theme, config: cfg });
     } catch {
       // ignore if workspace is mid-destroy
     }
   }, [theme]);
+
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const cells = typeof ws.cells === 'function' ? ws.cells() : ws.active ? [ws.active] : [];
+    for (const c of cells) {
+      try {
+        c.chart.renderer.setExternalCrosshair?.(null, null);
+      } catch {
+        // ignore if cell is mid-destroy
+      }
+    }
+  }, [syncGroup, syncOptions?.crosshair]);
 
   return <div ref={containerRef} className="of-vela-host" />;
 }

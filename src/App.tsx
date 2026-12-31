@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { CloudDownload, Minimize2, RotateCcw, X } from 'lucide-react';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
-import { VelaHost, type ActiveMarketInfo, type HostReplayState } from './chart/VelaHost';
+import { VelaHost, type ActiveMarketInfo, type HostReplayState, type TopbarPortalTargets } from './chart/VelaHost';
 import { loadSavedStyle } from './chart/chartTemplates';
 import {
   applyCloudStateToLocal,
@@ -27,6 +27,7 @@ import {
   subscribeSyncedStorageChanges,
   suppressSyncedVelaStorageWrites,
   updateLocalSyncMeta,
+  WORKSPACE_TABS_KEY,
   type AuthUser,
   type SyncedStatePayload,
   type SyncRemoteEvent,
@@ -68,6 +69,19 @@ import { paperBroker } from './chart/paperBroker';
 import { paperMarketSync } from './chart/paperMarketSync';
 import { playAlertChime, pushAlertToast } from './chart/alertNotifications';
 import { usePriceAlertEngine } from './chart/alertStore';
+import {
+  DEFAULT_SYNC_GROUP_OPTIONS,
+  loadSyncGroupsConfig,
+  multiWindowSyncBus,
+  normalizeSyncGroupId,
+  saveSyncGroupsConfig,
+  SYNC_GROUPS_STORAGE_KEY,
+  type SyncColorGroup,
+  type SyncGroupId,
+  type SyncGroupOptions,
+  type SyncGroupsConfig,
+} from './chart/multiWindowSync';
+import { BrowserTabBar } from './components/BrowserTabBar';
 import { WorkspaceTabStrip, type WorkspaceTab } from './components/WorkspaceTabStrip';
 import { RightRail, type SidePanelId } from './components/RightRail';
 import {
@@ -96,6 +110,55 @@ import type { MarketCategoryFilter, MarketSourceFilter } from './chart/watchlist
 const INITIAL_TABS: WorkspaceTab[] = [
   { id: 'main', name: 'Main', symbol: 'BINANCE:BTCUSDT.P', timeframe: '5' },
 ];
+
+const WINDOW_ACTIVE_TAB_KEY = 'gzchart-window-active-tab-v1';
+
+interface GzchartDesktopBridge {
+  isDesktop?: boolean;
+  openNewWindow?: (query?: string) => void;
+}
+
+function getDesktopBridge(): GzchartDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { __gzchartDesktop?: GzchartDesktopBridge }).__gzchartDesktop;
+  return bridge && typeof bridge === 'object' ? bridge : null;
+}
+
+function readInitialTabParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = new URLSearchParams(window.location.search).get('tab')?.trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+function readSessionActiveTabId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(WINDOW_ACTIVE_TAB_KEY)?.trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+interface ClosedTabUndoSnapshot {
+  tab: WorkspaceTab;
+  index: number;
+  storageEntries: Record<string, string>;
+}
+
+function getWorkspaceStorageKeys(tabId: string): string[] {
+  return [
+    `gzchart-mkt-${tabId}`,
+    `gzchart-sym-drawings-${tabId}`,
+    `gzchart-vp-sync-init:gzchart-mkt-${tabId}`,
+    `dmcharts-mkt-${tabId}`,
+    `dmcharts-vp-sync-init:dmcharts-mkt-${tabId}`,
+  ];
+}
 
 interface DeepLinkTarget {
   symbol: string;
@@ -156,27 +219,45 @@ function applyDeepLinkToTabs(
 }
 
 export function App() {
+  const initialTabParam = useMemo(() => readInitialTabParam(), []);
   const initialDeepLink = useMemo(() => readInitialDeepLinkTarget(), []);
   const initialDeepLinkRef = useRef<DeepLinkTarget | null>(initialDeepLink);
   const initialSavedTabs = useMemo(() => {
     const base = loadSavedWorkspaceTabs(INITIAL_TABS);
-    if (!initialDeepLink) return base;
-    return applyDeepLinkToTabs(base, initialDeepLink);
-  }, [initialDeepLink]);
+    if (initialTabParam && base.tabs.some((t) => t.id === initialTabParam)) {
+      return { tabs: base.tabs, activeTabId: initialTabParam };
+    }
+    if (initialDeepLink) return applyDeepLinkToTabs(base, initialDeepLink);
+    const sessionTabId = readSessionActiveTabId();
+    if (sessionTabId && base.tabs.some((t) => t.id === sessionTabId)) {
+      return { tabs: base.tabs, activeTabId: sessionTabId };
+    }
+    return base;
+  }, [initialTabParam, initialDeepLink]);
 
   useEffect(() => {
-    if (!initialDeepLink) return;
+    if (!initialTabParam && !initialDeepLink) return;
     try {
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
     } catch {
       // ignore history errors
     }
-  }, [initialDeepLink]);
+  }, [initialTabParam, initialDeepLink]);
   const wsRef = useRef<VelaWorkspace | null>(null);
+  const velaTopbarSlotRef = useRef<HTMLDivElement | null>(null);
+  const [topbarPortals, setTopbarPortals] = useState<TopbarPortalTargets>({
+    leftActionsEl: null,
+    themeEl: null,
+  });
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadSavedStyle()?.mode ?? 'dark');
   const [tabs, setTabs] = useState<WorkspaceTab[]>(initialSavedTabs.tabs);
   const [activeTabId, setActiveTabId] = useState(initialSavedTabs.activeTabId);
-  const [stripCollapsed, setStripCollapsed] = useState(false);
+  const [syncGroupsConfig, setSyncGroupsConfig] = useState<SyncGroupsConfig>(() =>
+    loadSyncGroupsConfig()
+  );
+  const [syncPeerCounts, setSyncPeerCounts] = useState<Record<SyncColorGroup, number>>(() =>
+    multiWindowSyncBus.getGroupPeerCounts()
+  );
   const [activePanel, setActivePanel] = useState<SidePanelId>(null);
   const [showDom, setShowDom] = useState(false);
   const [symbolSearch, setSymbolSearch] = useState<{
@@ -442,7 +523,23 @@ export function App() {
   }, [goToOpen, exportCsvOpen, authModalOpen, Boolean(syncConflict)]);
 
   const tabsInitMountedRef = useRef(false);
+  const fromStorageEventRef = useRef(false);
+  const [closedTabUndo, setClosedTabUndo] = useState<ClosedTabUndoSnapshot | null>(null);
+  const closedTabUndoTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
+    try {
+      window.sessionStorage.setItem(WINDOW_ACTIVE_TAB_KEY, activeTabId);
+    } catch {
+      // ignore sessionStorage errors
+    }
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (fromStorageEventRef.current) {
+      fromStorageEventRef.current = false;
+      return;
+    }
     saveWorkspaceTabs(tabs, activeTabId);
     if (!tabsInitMountedRef.current) {
       tabsInitMountedRef.current = true;
@@ -452,6 +549,33 @@ export function App() {
       scheduleAutoSyncRef.current?.();
     }
   }, [tabs, activeTabId, theme]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== WORKSPACE_TABS_KEY) return;
+      const synced = loadSavedWorkspaceTabs(INITIAL_TABS);
+      const currentSerialized = JSON.stringify(tabsRef.current);
+      const nextSerialized = JSON.stringify(synced.tabs);
+      if (currentSerialized !== nextSerialized) {
+        fromStorageEventRef.current = true;
+        setTabs(synced.tabs);
+      }
+      if (!synced.tabs.some((t) => t.id === activeTabIdRef.current) && synced.tabs.length > 0) {
+        fromStorageEventRef.current = true;
+        setActiveTabId(synced.tabs[0].id);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (closedTabUndoTimerRef.current !== null) {
+        window.clearTimeout(closedTabUndoTimerRef.current);
+      }
+    };
+  }, []);
 
   const flushVelaPersist = useCallback(() => {
     const wsAny = wsRef.current as unknown as { persistNow?: () => void } | null;
@@ -2150,10 +2274,6 @@ export function App() {
     setIsFullscreen(false);
   }, []);
 
-  const openChartSettings = useCallback(() => {
-    wsRef.current?.active?.chart.renderer.openSettings();
-  }, []);
-
   const handleRunPineScript = async (
     rawSource: string,
     targetHandleId?: string,
@@ -2275,17 +2395,72 @@ export function App() {
   };
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const activeSyncGroup: SyncGroupId = normalizeSyncGroupId(activeTab?.syncGroup);
+  const activeSyncOptions: SyncGroupOptions =
+    activeSyncGroup !== 'none'
+      ? syncGroupsConfig[activeSyncGroup]
+      : DEFAULT_SYNC_GROUP_OPTIONS;
+
+  useEffect(() => {
+    multiWindowSyncBus.setCurrentGroup(activeSyncGroup);
+  }, [activeSyncGroup]);
+
+  useEffect(() => {
+    const unsubCounts = multiWindowSyncBus.subscribePeerCounts(setSyncPeerCounts);
+    const unsubMsgs = multiWindowSyncBus.subscribeMessages((msg) => {
+      if (msg.type === 'options') {
+        setSyncGroupsConfig(msg.config);
+      }
+    });
+    const onOptionsStorage = (e: StorageEvent) => {
+      if (e.key === SYNC_GROUPS_STORAGE_KEY) {
+        setSyncGroupsConfig(loadSyncGroupsConfig());
+      }
+    };
+    window.addEventListener('storage', onOptionsStorage);
+    return () => {
+      unsubCounts();
+      unsubMsgs();
+      window.removeEventListener('storage', onOptionsStorage);
+    };
+  }, []);
+
+  const handleSetTabSyncGroup = useCallback((tabId: string, group: SyncGroupId) => {
+    const normalized = normalizeSyncGroupId(group);
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== tabId) return t;
+        if (normalized === 'none') {
+          if (!t.syncGroup) return t;
+          const { syncGroup: _removed, ...rest } = t;
+          return rest;
+        }
+        if (t.syncGroup === normalized) return t;
+        return { ...t, syncGroup: normalized };
+      })
+    );
+  }, []);
+
+  const handleToggleSyncOption = useCallback(
+    (group: SyncColorGroup, key: keyof SyncGroupOptions) => {
+      setSyncGroupsConfig((prev) => {
+        const next: SyncGroupsConfig = {
+          ...prev,
+          [group]: {
+            ...prev[group],
+            [key]: !prev[group][key],
+          },
+        };
+        saveSyncGroupsConfig(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const clearWorkspaceLocalStorage = useCallback((tabId: string) => {
     if (typeof window === 'undefined' || !tabId) return;
-    const keys = [
-      `gzchart-mkt-${tabId}`,
-      `gzchart-sym-drawings-${tabId}`,
-      `gzchart-vp-sync-init:gzchart-mkt-${tabId}`,
-      `dmcharts-mkt-${tabId}`,
-      `dmcharts-vp-sync-init:dmcharts-mkt-${tabId}`,
-    ];
-    for (const key of keys) {
+    for (const key of getWorkspaceStorageKeys(tabId)) {
       try {
         window.localStorage.removeItem(key);
       } catch {
@@ -2294,43 +2469,130 @@ export function App() {
     }
   }, []);
 
-  const handleAddWorkspaceTab = useCallback(
-    (customName?: string) => {
-      const cleaned = typeof customName === 'string' ? customName.trim().slice(0, 32) : '';
-      const existingNames = new Set(tabs.map((t) => t.name));
-      let nextName = cleaned;
-      if (!nextName) {
-        let num = tabs.length + 1;
-        while (existingNames.has(`Workspace ${num}`)) {
-          num += 1;
-        }
-        nextName = `Workspace ${num}`;
-      }
-      const id = `ws-${Date.now()}`;
-      const inheritSymbol = marketInfo.symbol || activeTab?.symbol || 'BINANCE:BTCUSDT.P';
-      const inheritTimeframe = marketInfo.timeframe || activeTab?.timeframe || '5';
-      setTabs((prev) => [
-        ...prev,
-        { id, name: nextName, symbol: inheritSymbol, timeframe: inheritTimeframe },
-      ]);
-      setActiveTabId(id);
-    },
-    [tabs, marketInfo.symbol, marketInfo.timeframe, activeTab]
-  );
+  const makeNewTabId = () => `ws-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+
+  const openWindowForTab = useCallback((tabId: string) => {
+    const query = `?tab=${encodeURIComponent(tabId)}`;
+    const desktopBridge = getDesktopBridge();
+    if (desktopBridge && typeof desktopBridge.openNewWindow === 'function') {
+      desktopBridge.openNewWindow(query);
+      return;
+    }
+    const targetUrl = `${window.location.origin}${window.location.pathname}${query}`;
+    window.open(targetUrl, '_blank', 'noopener');
+  }, []);
+
+  const handleAddWorkspaceTab = useCallback(() => {
+    const id = makeNewTabId();
+    const inheritSymbol = marketInfo.symbol || activeTab?.symbol || 'BINANCE:BTCUSDT.P';
+    const inheritTimeframe = marketInfo.timeframe || activeTab?.timeframe || '5';
+    setTabs((prev) => [
+      ...prev,
+      { id, name: '', symbol: inheritSymbol, timeframe: inheritTimeframe },
+    ]);
+    setActiveTabId(id);
+  }, [marketInfo.symbol, marketInfo.timeframe, activeTab]);
 
   const handleRenameWorkspaceTab = useCallback((id: string, rawName: string) => {
     const nextName = rawName.trim().slice(0, 32);
-    if (!nextName) return;
     setTabs((prev) =>
       prev.map((t) => (t.id === id && t.name !== nextName ? { ...t, name: nextName } : t))
     );
   }, []);
+
+  const handleDuplicateWorkspaceTab = useCallback((id: string) => {
+    const currentTabs = tabsRef.current;
+    const idx = currentTabs.findIndex((t) => t.id === id);
+    if (idx === -1) return;
+    const src = currentTabs[idx];
+    const newId = makeNewTabId();
+    const dupName = src.name.trim() ? `${src.name.trim()} 副本`.slice(0, 32) : '';
+    const srcKeys = getWorkspaceStorageKeys(src.id);
+    const dstKeys = getWorkspaceStorageKeys(newId);
+    for (let i = 0; i < srcKeys.length; i += 1) {
+      try {
+        const val = window.localStorage.getItem(srcKeys[i]);
+        if (val !== null) {
+          window.localStorage.setItem(dstKeys[i], val);
+        }
+      } catch {
+        // ignore storage copy errors
+      }
+    }
+    const newTab: WorkspaceTab = {
+      id: newId,
+      name: dupName,
+      symbol: src.symbol,
+      timeframe: src.timeframe,
+      ...(src.syncGroup ? { syncGroup: src.syncGroup } : {}),
+    };
+    const nextTabs = [...currentTabs.slice(0, idx + 1), newTab, ...currentTabs.slice(idx + 1)];
+    setTabs(nextTabs);
+    setActiveTabId(newId);
+  }, []);
+
+  const handleOpenTabInNewWindow = useCallback(
+    (tabId: string) => {
+      const currentTabs = tabsRef.current;
+      const target = currentTabs.find((t) => t.id === tabId);
+      if (target && normalizeSyncGroupId(target.syncGroup) === 'none') {
+        const nextTabs = currentTabs.map((t) =>
+          t.id === tabId ? { ...t, syncGroup: 'blue' as SyncGroupId } : t
+        );
+        saveWorkspaceTabs(nextTabs, activeTabIdRef.current);
+        setTabs(nextTabs);
+      } else {
+        saveWorkspaceTabs(currentTabs, activeTabIdRef.current);
+      }
+      openWindowForTab(tabId);
+    },
+    [openWindowForTab]
+  );
+
+  const handleOpenNewWindow = useCallback(() => {
+    const newId = makeNewTabId();
+    const inheritSymbol = marketInfo.symbol || activeTab?.symbol || 'BINANCE:BTCUSDT.P';
+    const inheritTimeframe = marketInfo.timeframe || activeTab?.timeframe || '5';
+    const inheritGroup = normalizeSyncGroupId(activeTab?.syncGroup);
+    const newTab: WorkspaceTab = {
+      id: newId,
+      name: '',
+      symbol: inheritSymbol,
+      timeframe: inheritTimeframe,
+      ...(inheritGroup !== 'none' ? { syncGroup: inheritGroup } : {}),
+    };
+    const nextTabs = [...tabsRef.current, newTab];
+    saveWorkspaceTabs(nextTabs, activeTabIdRef.current);
+    setTabs(nextTabs);
+    openWindowForTab(newId);
+  }, [marketInfo.symbol, marketInfo.timeframe, activeTab, openWindowForTab]);
 
   const handleCloseWorkspaceTab = useCallback(
     (id: string) => {
       if (tabs.length <= 1) return;
       const idx = tabs.findIndex((t) => t.id === id);
       if (idx === -1) return;
+      const closingTab = tabs[idx];
+      const storageEntries: Record<string, string> = {};
+      for (const key of getWorkspaceStorageKeys(id)) {
+        try {
+          const val = window.localStorage.getItem(key);
+          if (val !== null) {
+            storageEntries[key] = val;
+          }
+        } catch {
+          // ignore snapshot errors
+        }
+      }
+      if (closedTabUndoTimerRef.current !== null) {
+        window.clearTimeout(closedTabUndoTimerRef.current);
+      }
+      setClosedTabUndo({ tab: closingTab, index: idx, storageEntries });
+      closedTabUndoTimerRef.current = window.setTimeout(() => {
+        closedTabUndoTimerRef.current = null;
+        setClosedTabUndo(null);
+      }, 8000);
+
       if (activeTabId === id) {
         suppressSyncedVelaStorageWrites(800);
       }
@@ -2348,55 +2610,87 @@ export function App() {
     [tabs, activeTabId, clearWorkspaceLocalStorage]
   );
 
+  const handleUndoCloseTab = useCallback(() => {
+    if (!closedTabUndo) return;
+    if (closedTabUndoTimerRef.current !== null) {
+      window.clearTimeout(closedTabUndoTimerRef.current);
+      closedTabUndoTimerRef.current = null;
+    }
+    const { tab, index, storageEntries } = closedTabUndo;
+    for (const [key, value] of Object.entries(storageEntries)) {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch {
+        // ignore restore errors
+      }
+    }
+    setTabs((prev) => {
+      if (prev.some((t) => t.id === tab.id)) return prev;
+      const insertAt = Math.min(Math.max(0, index), prev.length);
+      return [...prev.slice(0, insertAt), tab, ...prev.slice(insertAt)];
+    });
+    setActiveTabId(tab.id);
+    setClosedTabUndo(null);
+  }, [closedTabUndo]);
+
   return (
     <div className={`of-app-root${isFullscreen ? ' of-app-root--fullscreen' : ''}`}>
-      {!isFullscreen && (
-        <WorkspaceTabStrip
-          authSlot={
-            <AuthMenu
-              user={authUser}
-              authLoading={authLoading}
-              syncStatus={syncStatus}
-              lastSyncedAt={lastSyncedAt}
-              syncError={syncError}
-              remoteNewerAt={remoteNewerInfo?.updatedAt ?? null}
-              autoSyncEnabled={autoSyncEnabled}
-              deferredSyncPending={deferredSyncPending}
-              onToggleAutoSync={handleToggleAutoSync}
-              onOpenAuthModal={() => setAuthModalOpen(true)}
-              onOpenAgentToken={() => setAgentTokenOpen(true)}
-              onSyncPushNow={() => {
-                void pushLocalToCloud({ force: true });
-              }}
-              onSyncPullNow={() => {
-                void pullFromCloudNow({ forceApply: true });
-              }}
-              onLogout={() => {
-                void handleLogout();
-              }}
-            />
-          }
-          tabs={tabs}
-          activeTabId={activeTabId}
-          collapsed={stripCollapsed}
-          theme={theme}
-          replayOpen={replayOpen}
-          paperOpen={paperOpen}
-          paperPositionCount={paperSnap.positions.length}
-          paperUnrealizedPnl={paperUnrealizedPnl}
-          historicalActive={Boolean(historicalStatus)}
-          onSelectTab={setActiveTabId}
-          onAddTab={handleAddWorkspaceTab}
-          onRenameTab={handleRenameWorkspaceTab}
-          onCloseTab={handleCloseWorkspaceTab}
-          onToggleCollapse={() => setStripCollapsed((c) => !c)}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onToggleReplay={toggleReplayMode}
-          onTogglePaper={togglePaperMode}
-          onOpenGoToTime={() => setGoToOpen(true)}
-          onOpenSettings={openChartSettings}
-        />
-      )}
+      <BrowserTabBar
+        tabs={tabs}
+        activeTabId={activeTabId}
+        hidden={isFullscreen}
+        syncGroupsConfig={syncGroupsConfig}
+        syncPeerCounts={syncPeerCounts}
+        onSelectTab={setActiveTabId}
+        onAddTab={handleAddWorkspaceTab}
+        onRenameTab={handleRenameWorkspaceTab}
+        onCloseTab={handleCloseWorkspaceTab}
+        onDuplicateTab={handleDuplicateWorkspaceTab}
+        onOpenTabInNewWindow={handleOpenTabInNewWindow}
+        onOpenNewWindow={handleOpenNewWindow}
+        onSetTabSyncGroup={handleSetTabSyncGroup}
+        onToggleSyncOption={handleToggleSyncOption}
+      />
+
+      <WorkspaceTabStrip
+        hidden={isFullscreen}
+        velaTopbarSlotRef={velaTopbarSlotRef}
+        topbarPortals={topbarPortals}
+        authSlot={
+          <AuthMenu
+            user={authUser}
+            authLoading={authLoading}
+            syncStatus={syncStatus}
+            lastSyncedAt={lastSyncedAt}
+            syncError={syncError}
+            remoteNewerAt={remoteNewerInfo?.updatedAt ?? null}
+            autoSyncEnabled={autoSyncEnabled}
+            deferredSyncPending={deferredSyncPending}
+            onToggleAutoSync={handleToggleAutoSync}
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+            onOpenAgentToken={() => setAgentTokenOpen(true)}
+            onSyncPushNow={() => {
+              void pushLocalToCloud({ force: true });
+            }}
+            onSyncPullNow={() => {
+              void pullFromCloudNow({ forceApply: true });
+            }}
+            onLogout={() => {
+              void handleLogout();
+            }}
+          />
+        }
+        theme={theme}
+        replayOpen={replayOpen}
+        paperOpen={paperOpen}
+        paperPositionCount={paperSnap.positions.length}
+        paperUnrealizedPnl={paperUnrealizedPnl}
+        historicalActive={Boolean(historicalStatus)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleReplay={toggleReplayMode}
+        onTogglePaper={togglePaperMode}
+        onOpenGoToTime={() => setGoToOpen(true)}
+      />
 
       {!isFullscreen && !autoSyncEnabled && remoteNewerInfo && authUser && !syncConflict && (
         <div className="of-sync-banner" data-testid="sync-remote-banner">
@@ -2498,8 +2792,12 @@ export function App() {
             initialTimeframe={activeTab.timeframe}
             pickingReplayCut={pickingReplayCut}
             replaySpeedMs={replaySpeedMs}
+            syncGroup={activeSyncGroup}
+            syncOptions={activeSyncOptions}
             replayExtenderRef={replayExtenderRef}
             historicalJumpRef={historicalJumpRef}
+            topbarSlotRef={velaTopbarSlotRef}
+            onTopbarPortalsChange={setTopbarPortals}
             onWorkspaceReady={(ws) => {
               clearSyncedVelaStorageWriteSuppression();
               wsRef.current = ws;
@@ -2750,6 +3048,40 @@ export function App() {
               <X size={13} />
             </button>
           </div>
+        </div>
+      )}
+
+      {closedTabUndo && (
+        <div className="of-tab-undo-toast" role="status" data-testid="tab-undo-toast">
+          <span>
+            已关闭标签页「
+            {closedTabUndo.tab.name.trim() ||
+              closedTabUndo.tab.symbol.split(':').pop() ||
+              '图表'}
+            」
+          </span>
+          <button
+            type="button"
+            className="of-tab-undo-btn"
+            data-testid="tab-undo-btn"
+            onClick={handleUndoCloseTab}
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            className="of-tab-undo-close"
+            aria-label="关闭提示"
+            onClick={() => {
+              if (closedTabUndoTimerRef.current !== null) {
+                window.clearTimeout(closedTabUndoTimerRef.current);
+                closedTabUndoTimerRef.current = null;
+              }
+              setClosedTabUndo(null);
+            }}
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
     </div>

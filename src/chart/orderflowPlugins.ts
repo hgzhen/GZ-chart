@@ -395,23 +395,11 @@ export function registerOrderflowPlugins() {
     },
   });
 
-  // 3. Replay simulated trades overlay + TradingView-style topbar Replay toggle
+  // 3. Replay simulated trades overlay
   registerReplayOverlayLayer();
   registerJumpHighlightLayer();
 
-  registerWidgetAction({
-    id: 'gz-bar-replay',
-    target: 'topbar',
-    align: 'left',
-    icon: 'replay',
-    order: 50,
-    label: '回放',
-    run: () => {
-      window.dispatchEvent(new CustomEvent('gz:toggle-replay'));
-    },
-  });
-
-  // 4. TradingView-style Settings gear in Vela topbar
+  // 4. TradingView-style Settings gear in unified topbar
   registerWidgetAction({
     id: 'gz-chart-settings',
     target: 'topbar',
@@ -422,20 +410,6 @@ export function registerOrderflowPlugins() {
     label: '图表设置',
     run: (ctx) => {
       ctx.chart?.renderer?.openSettings?.();
-    },
-  });
-
-  // 4.5. One-click Clear Current Symbol Drawings button in Vela topbar
-  registerWidgetAction({
-    id: 'gz-clear-drawings',
-    target: 'topbar',
-    align: 'right',
-    icon: 'trash',
-    iconOnly: true,
-    order: -15,
-    label: '清除当前标的绘图',
-    run: () => {
-      window.dispatchEvent(new CustomEvent('gz:clear-active-drawings'));
     },
   });
 

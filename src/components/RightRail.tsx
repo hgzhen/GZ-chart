@@ -36,12 +36,12 @@ export function RightRail({
   onTriggerVelaPanel,
 }: RightRailProps) {
   const items: Array<{ id: Exclude<SidePanelId, null>; label: string; icon: React.ReactNode }> = [
-    { id: 'watchlist', label: '自选列表 (Watchlist)', icon: <List size={18} /> },
-    { id: 'screener', label: '筛选器 (Screener)', icon: <Filter size={18} /> },
-    { id: 'options', label: '期权筛选器 (Options)', icon: <SlidersHorizontal size={18} /> },
-    { id: 'calendar', label: '经济日历 (Economic Calendar)', icon: <Calendar size={18} /> },
-    { id: 'pine', label: 'Pine 编辑器 (Monkey v6)', icon: <Code2 size={18} /> },
-    { id: 'explore', label: '探索 (Explore Orderflow)', icon: <Compass size={18} /> },
+    { id: 'watchlist', label: '自选列表 (Watchlist)', icon: <List size={20} /> },
+    { id: 'screener', label: '筛选器 (Screener)', icon: <Filter size={20} /> },
+    { id: 'options', label: '期权筛选器 (Options)', icon: <SlidersHorizontal size={20} /> },
+    { id: 'calendar', label: '经济日历 (Economic Calendar)', icon: <Calendar size={20} /> },
+    { id: 'pine', label: 'Pine 编辑器 (Monkey v6)', icon: <Code2 size={20} /> },
+    { id: 'explore', label: '探索 (Explore Orderflow)', icon: <Compass size={20} /> },
   ];
 
   return (
@@ -64,7 +64,7 @@ export function RightRail({
         title="盘口梯子 (DOM Price Ladder)"
         onClick={onToggleDom}
       >
-        <TableProperties size={18} />
+        <TableProperties size={20} />
       </button>
 
       <button
@@ -73,7 +73,7 @@ export function RightRail({
         title="警报中心 (Alerts)"
         onClick={() => onTogglePanel('alerts')}
       >
-        <Bell size={18} />
+        <Bell size={20} />
       </button>
 
       <button
@@ -81,7 +81,7 @@ export function RightRail({
         title="对象树 (Object Tree)"
         onClick={() => onTriggerVelaPanel('objectTree')}
       >
-        <Layers size={18} />
+        <Layers size={20} />
       </button>
     </aside>
   );

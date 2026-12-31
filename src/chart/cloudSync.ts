@@ -1,4 +1,5 @@
 import { sameTvSymbol } from './tradingViewProvider';
+import { normalizeSyncGroupId, type SyncGroupId } from './multiWindowSync';
 
 export interface AuthUser {
   id: string;
@@ -13,6 +14,7 @@ export interface SavedWorkspaceTab {
   name: string;
   symbol: string;
   timeframe: string;
+  syncGroup?: SyncGroupId;
 }
 
 export interface SyncedStatePayload {
@@ -220,12 +222,23 @@ export function loadSavedWorkspaceTabs(defaultTabs: SavedWorkspaceTab[]): {
               typeof (t as SavedWorkspaceTab).timeframe === 'string'
           )
       )
-      .map((t) => ({
-        id: t.id,
-        name: t.name,
-        symbol: t.symbol,
-        timeframe: t.timeframe,
-      }));
+      .map((t) => {
+        const sg = normalizeSyncGroupId((t as SavedWorkspaceTab).syncGroup);
+        return sg !== 'none'
+          ? {
+              id: t.id,
+              name: t.name,
+              symbol: t.symbol,
+              timeframe: t.timeframe,
+              syncGroup: sg,
+            }
+          : {
+              id: t.id,
+              name: t.name,
+              symbol: t.symbol,
+              timeframe: t.timeframe,
+            };
+      });
     if (tabs.length === 0) {
       return { tabs: defaultTabs, activeTabId: defaultTabs[0]?.id ?? 'main' };
     }
