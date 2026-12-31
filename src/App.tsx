@@ -82,6 +82,7 @@ import {
   type SyncGroupsConfig,
 } from './chart/multiWindowSync';
 import { BrowserTabBar } from './components/BrowserTabBar';
+import { MobileHeaderBar } from './components/MobileHeaderBar';
 import { WorkspaceTabStrip, type WorkspaceTab } from './components/WorkspaceTabStrip';
 import { RightRail, type SidePanelId } from './components/RightRail';
 import {
@@ -2680,6 +2681,25 @@ export function App() {
             }}
           />
         }
+        mobileSlot={
+          <MobileHeaderBar
+            symbol={marketInfo.symbol}
+            lastPrice={marketInfo.lastPrice}
+            tabs={tabs}
+            activeTabId={activeTabId}
+            activePanel={activePanel}
+            theme={theme}
+            onOpenSymbolSearch={() => openSymbolSearchModal()}
+            onSelectTab={setActiveTabId}
+            onToggleWatchlist={() =>
+              setActivePanel((cur) => (cur === 'watchlist' ? null : 'watchlist'))
+            }
+            onToggleAlerts={() =>
+              setActivePanel((cur) => (cur === 'alerts' ? null : 'alerts'))
+            }
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          />
+        }
         theme={theme}
         replayOpen={replayOpen}
         paperOpen={paperOpen}
@@ -2890,7 +2910,12 @@ export function App() {
               scriptIndicators={scriptIndicators}
               pineDraft={pineDraft}
               onClose={() => setActivePanel(null)}
-              onSelectSymbol={handleSelectSymbol}
+              onSelectSymbol={(sym) => {
+                handleSelectSymbol(sym);
+                if (typeof window !== 'undefined' && window.innerWidth <= 640) {
+                  setActivePanel(null);
+                }
+              }}
               onOpenSymbolSearch={openSymbolSearchModal}
               onApplyPreset={handleApplyPreset}
               onRunPineScript={handleRunPineScript}

@@ -20,6 +20,7 @@ export interface WorkspaceTab {
 
 interface WorkspaceTabStripProps {
   authSlot?: ReactNode;
+  mobileSlot?: ReactNode;
   hidden?: boolean;
   theme: 'dark' | 'light';
   replayOpen: boolean;
@@ -37,6 +38,7 @@ interface WorkspaceTabStripProps {
 
 export function WorkspaceTabStrip({
   authSlot,
+  mobileSlot,
   hidden = false,
   theme,
   replayOpen,
@@ -60,6 +62,8 @@ export function WorkspaceTabStrip({
         {authSlot}
         <span className="of-tb-divider" aria-hidden="true" />
       </div>
+
+      {mobileSlot ? <div className="of-ws-mobile-slot">{mobileSlot}</div> : null}
 
       <div ref={velaTopbarSlotRef} className="of-ws-vela-slot" />
 
