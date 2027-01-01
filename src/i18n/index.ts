@@ -39,27 +39,72 @@ const LOCALE_META_MAP = new Map<AppLocale, LocaleOption>(
 const dictCache = new Map<AppLocale, Record<string, string>>();
 const dictInflight = new Map<AppLocale, Promise<Record<string, string>>>();
 
-function normalizeLocale(raw: unknown): AppLocale {
-  if (typeof raw !== 'string') return 'zh-Hans';
-  const lower = raw.trim().toLowerCase();
-  if (lower === 'zh-hant' || lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo') return 'zh-Hant';
+function matchSupportedLocale(raw: unknown): AppLocale | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase().replace(/_/g, '-');
+  if (!lower) return null;
+  if (
+    lower === 'zh-hant' ||
+    lower.startsWith('zh-hant-') ||
+    lower === 'zh-tw' ||
+    lower.startsWith('zh-tw-') ||
+    lower === 'zh-hk' ||
+    lower.startsWith('zh-hk-') ||
+    lower === 'zh-mo' ||
+    lower.startsWith('zh-mo-')
+  ) {
+    return 'zh-Hant';
+  }
+  if (
+    lower === 'zh' ||
+    lower === 'zh-hans' ||
+    lower.startsWith('zh-hans-') ||
+    lower === 'zh-cn' ||
+    lower.startsWith('zh-cn-') ||
+    lower === 'zh-sg' ||
+    lower.startsWith('zh-sg-')
+  ) {
+    return 'zh-Hans';
+  }
   if (lower === 'en' || lower.startsWith('en-')) return 'en';
   if (lower === 'ja' || lower.startsWith('ja-')) return 'ja';
   if (lower === 'ko' || lower.startsWith('ko-')) return 'ko';
   if (lower === 'es' || lower.startsWith('es-')) return 'es';
-  if (lower === 'pt-br' || lower === 'pt' || lower.startsWith('pt-')) return 'pt-BR';
+  if (lower === 'pt' || lower.startsWith('pt-')) return 'pt-BR';
   if (lower === 'fr' || lower.startsWith('fr-')) return 'fr';
-  return 'zh-Hans';
+  return null;
+}
+
+export function detectSystemLocale(): AppLocale {
+  if (typeof navigator === 'undefined') return 'en';
+  const candidates: string[] = [];
+  if (Array.isArray(navigator.languages)) {
+    for (const tag of navigator.languages) {
+      if (typeof tag === 'string') candidates.push(tag);
+    }
+  }
+  if (typeof navigator.language === 'string') {
+    candidates.push(navigator.language);
+  }
+  for (const tag of candidates) {
+    const matched = matchSupportedLocale(tag);
+    if (matched) return matched;
+  }
+  return 'en';
+}
+
+function normalizeLocale(raw: unknown): AppLocale {
+  return matchSupportedLocale(raw) ?? 'en';
 }
 
 function readStoredLocale(): AppLocale {
-  if (typeof window === 'undefined') return 'zh-Hans';
+  if (typeof window === 'undefined') return 'en';
   try {
     const raw = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (!raw) return 'zh-Hans';
-    return normalizeLocale(raw);
+    if (!raw) return detectSystemLocale();
+    return matchSupportedLocale(raw) ?? detectSystemLocale();
   } catch {
-    return 'zh-Hans';
+    return detectSystemLocale();
   }
 }
 
@@ -134,7 +179,7 @@ if (currentLocale !== 'zh-Hans' && currentLocale !== 'en') {
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key !== LOCALE_STORAGE_KEY) return;
-    const next = normalizeLocale(e.newValue);
+    const next = e.newValue ? (matchSupportedLocale(e.newValue) ?? detectSystemLocale()) : detectSystemLocale();
     if (next === currentLocale) return;
     currentLocale = next;
     applyDocumentLang(next);

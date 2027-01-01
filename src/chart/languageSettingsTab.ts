@@ -15,6 +15,11 @@ const CHECK_SVG =
 
 const hookedDialogs = new WeakSet<HTMLElement>();
 
+function getLanguageTabLabel(locale: AppLocale): string {
+  const localized = t('语言', 'Language', locale);
+  return locale === 'en' ? localized : `${localized} (Language)`;
+}
+
 function restoreNativePanes(paneHost: HTMLElement): void {
   for (const child of Array.from(paneHost.children)) {
     if (child instanceof HTMLElement && child.dataset.gzCustomSettingsPane !== '1') {
@@ -112,7 +117,7 @@ export function mountLanguageSettingsTab(dialogEl: HTMLElement): void {
     paneEl.append(titleEl, hintEl, listEl);
 
     const syncLocaleUi = (activeLocale: AppLocale = getLocale()) => {
-      const tabLabel = t('语言', 'Language', activeLocale);
+      const tabLabel = getLanguageTabLabel(activeLocale);
       tabBtn.textContent = tabLabel;
       titleEl.textContent = t('界面语言', 'Interface Language', activeLocale);
       hintEl.textContent = t(
@@ -150,7 +155,7 @@ export function mountLanguageSettingsTab(dialogEl: HTMLElement): void {
       }
       if (dialogEl.classList.contains('vela-sd-mobile')) {
         const dlgTitle = dialogEl.querySelector<HTMLElement>('.vela-dialog-title');
-        if (dlgTitle) dlgTitle.textContent = t('语言', 'Language');
+        if (dlgTitle) dlgTitle.textContent = getLanguageTabLabel(getLocale());
       }
     };
 
