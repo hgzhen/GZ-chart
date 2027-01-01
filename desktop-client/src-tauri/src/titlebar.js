@@ -308,8 +308,8 @@
 
     var tabbar = document.querySelector('.of-browser-tabbar');
     var tabbarRight = tabbar && tabbar.querySelector('.of-browser-tabbar-right');
-    var wsStrip = document.querySelector('.of-ws-strip');
-    var wsStripRight = wsStrip && wsStrip.querySelector('.of-ws-strip-right');
+    var wsStrip = document.querySelector('.of-chart-topbar, .of-ws-strip');
+    var wsStripRight = wsStrip && wsStrip.querySelector('.of-chart-topbar-right, .of-ws-strip-right');
     var strip = tabbar && tabbarRight ? tabbar : wsStrip;
     var stripRight = tabbar && tabbarRight ? tabbarRight : wsStripRight;
     var collapsedBar = document.querySelector('.of-ws-strip-collapsed-bar');

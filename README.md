@@ -84,7 +84,7 @@
 ├── server/                      # Node.js backend (Binance / cTrader / TradingView / Auth / Sync / Alerts)
 ├── public/                      # Static assets and brand icons
 ├── desktop-client/              # Rust + Tauri v2 Windows desktop client
-│   ├── releases/V1.03/          # Archived NSIS installer (GZchart_1.0.3_x64-setup.exe)
+│   ├── releases/V1.04/          # Archived NSIS installer (GZchart_1.0.4_x64-setup.exe)
 │   └── src-tauri/               # Tauri host, custom titlebar injection, icons & config
 ├── Dockerfile                   # Multi-stage Docker build
 ├── Dockerfile.prebuilt          # Lightweight image for low-RAM VPS using prebuilt dist/
@@ -164,11 +164,10 @@ When placing Caddy or Nginx in front of GZchart (see [nginx.conf](nginx.conf)):
 
 ### Prebuilt Installers
 
-- Latest `V1.03`: [desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe](desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe)
+- Latest `V1.04`: [desktop-client/releases/V1.04/GZchart_1.0.4_x64-setup.exe](desktop-client/releases/V1.04/GZchart_1.0.4_x64-setup.exe)
+- Previous `V1.03`: [desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe](desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe)
 - Previous `V1.01`: [desktop-client/releases/V1.01/GZchart_1.0.1_x64-setup.exe](desktop-client/releases/V1.01/GZchart_1.0.1_x64-setup.exe)
 - Previous `V1.00`: [desktop-client/releases/V1.00/GZchart_1.0.0_x64-setup.exe](desktop-client/releases/V1.00/GZchart_1.0.0_x64-setup.exe)
-
-*(Note: latest multi-window Rust updates on `main` can be compiled into a fresh installer directly from source below.)*
 
 ### External Configuration (`config.json`)
 

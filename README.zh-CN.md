@@ -84,7 +84,7 @@
 ├── server/                      # Node.js 后端源码（Binance / cTrader / TradingView / Auth / Sync / Alert）
 ├── public/                      # 静态资源与 GZ 品牌图标
 ├── desktop-client/              # Rust + Tauri v2 Windows 桌面客户端源码与归档安装包
-│   ├── releases/V1.03/          # 预打包的 Windows NSIS 安装包 (GZchart_1.0.3_x64-setup.exe)
+│   ├── releases/V1.04/          # 预打包的 Windows NSIS 安装包 (GZchart_1.0.4_x64-setup.exe)
 │   └── src-tauri/               # Tauri 主工程（Rust 宿主、自定义标题栏脚本、图标与配置）
 ├── Dockerfile                   # 多阶段构建 Docker 镜像
 ├── Dockerfile.prebuilt          # 低内存 VPS 使用本地预构建 dist/ 的轻量镜像
@@ -166,11 +166,10 @@ docker build -f Dockerfile.prebuilt -t gzchart:latest .
 
 仓库内已随版本归档安装包，可下载直接运行：
 
-- 最新版 `V1.03`：[desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe](desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe)
+- 最新版 `V1.04`：[desktop-client/releases/V1.04/GZchart_1.0.4_x64-setup.exe](desktop-client/releases/V1.04/GZchart_1.0.4_x64-setup.exe)
+- 历史版本 `V1.03`：[desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe](desktop-client/releases/V1.03/GZchart_1.0.3_x64-setup.exe)
 - 历史版本 `V1.01`：[desktop-client/releases/V1.01/GZchart_1.0.1_x64-setup.exe](desktop-client/releases/V1.01/GZchart_1.0.1_x64-setup.exe)
 - 历史版本 `V1.00`：[desktop-client/releases/V1.00/GZchart_1.0.0_x64-setup.exe](desktop-client/releases/V1.00/GZchart_1.0.0_x64-setup.exe)
-
-*（注：最新 `main` 分支包含原生多窗口与异步建窗修复，可按下方命令自行编译新安装包。）*
 
 ### 外部配置文件（`config.json`）
 

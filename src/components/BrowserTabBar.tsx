@@ -204,7 +204,7 @@ export function BrowserTabBar({
   return (
     <>
       <div
-        className={`of-browser-tabbar${hidden ? ' is-hidden' : ''}`}
+        className={`of-browser-tabbar of-ws-strip${hidden ? ' is-hidden' : ''}`}
         role="tablist"
         aria-label="标签页栏"
         data-testid="browser-tabbar"
@@ -371,7 +371,7 @@ export function BrowserTabBar({
 
         <div className="of-browser-tabbar-drag-spacer" />
 
-        <div className="of-browser-tabbar-right" />
+        <div className="of-browser-tabbar-right of-ws-strip-right" />
       </div>
 
       {ctxMenu && ctxTab && (

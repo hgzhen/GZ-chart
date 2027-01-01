@@ -55,10 +55,10 @@ export function WorkspaceTabStrip({
 }: WorkspaceTabStripProps) {
   return (
     <div
-      className={`of-ws-strip of-unified-topbar${hidden ? ' is-hidden' : ''}`}
+      className={`of-chart-topbar of-unified-topbar${hidden ? ' is-hidden' : ''}`}
       aria-label="顶部工具栏"
     >
-      <div className="of-ws-strip-left">
+      <div className="of-chart-topbar-left">
         {authSlot}
         <span className="of-tb-divider" aria-hidden="true" />
       </div>
@@ -67,7 +67,7 @@ export function WorkspaceTabStrip({
 
       <div ref={velaTopbarSlotRef} className="of-ws-vela-slot" />
 
-      <div className="of-ws-strip-right" />
+      <div className="of-chart-topbar-right" />
 
       {topbarPortals.leftActionsEl &&
         createPortal(

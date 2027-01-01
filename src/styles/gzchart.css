@@ -94,8 +94,8 @@ body,
   overflow: hidden;
 }
 
-/* 1. Top Workspace Tab Strip (.of-ws-strip) */
-.of-ws-strip {
+/* 1. Unified Chart Topbar (.of-chart-topbar) */
+.of-chart-topbar {
   height: 34px;
   min-height: 34px;
   display: flex;
@@ -108,7 +108,7 @@ body,
   z-index: 40;
 }
 
-.of-ws-strip-left {
+.of-chart-topbar-left {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -116,7 +116,7 @@ body,
   overflow: visible;
 }
 
-.of-ws-strip-right {
+.of-chart-topbar-right {
   display: flex;
   align-items: center;
   gap: 6px;
