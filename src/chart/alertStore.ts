@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { toFullTvSymbol, tvPriceBus } from './tradingViewProvider';
+import { toFullSymbol, marketPriceBus } from './marketProvider';
 import { notifySyncedStorageChange } from './cloudSync';
 import {
   playAlertChime,
@@ -115,8 +115,8 @@ function displayFromSymbol(fullSym: string): string {
 }
 
 function symbolsMatch(a: string, b: string): boolean {
-  const na = toFullTvSymbol(a);
-  const nb = toFullTvSymbol(b);
+  const na = toFullSymbol(a);
+  const nb = toFullSymbol(b);
   if (na === nb) return true;
   if (!na.includes(':') || !nb.includes(':')) {
     return displayFromSymbol(na) === displayFromSymbol(nb);
@@ -127,7 +127,7 @@ function symbolsMatch(a: string, b: string): boolean {
 function normalizeAlert(raw: unknown): PriceAlert | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const symbol = typeof o.symbol === 'string' ? toFullTvSymbol(o.symbol) : '';
+  const symbol = typeof o.symbol === 'string' ? toFullSymbol(o.symbol) : '';
   const targetPrice = Number(o.targetPrice);
   if (!symbol || !Number.isFinite(targetPrice)) return null;
 
@@ -182,7 +182,7 @@ function normalizeAlert(raw: unknown): PriceAlert | null {
 function normalizeLog(raw: unknown): AlertLogEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const symbol = typeof o.symbol === 'string' ? toFullTvSymbol(o.symbol) : '';
+  const symbol = typeof o.symbol === 'string' ? toFullSymbol(o.symbol) : '';
   const targetPrice = Number(o.targetPrice);
   const triggeredPrice = Number(o.triggeredPrice);
   if (!symbol || !Number.isFinite(targetPrice) || !Number.isFinite(triggeredPrice)) return null;
@@ -318,12 +318,12 @@ export interface CreateAlertInput {
 }
 
 export function createAlert(input: CreateAlertInput): PriceAlert {
-  const fullSym = toFullTvSymbol(input.symbol);
+  const fullSym = toFullSymbol(input.symbol);
   const display = displayFromSymbol(fullSym);
   const seedPrice =
     input.currentPrice !== undefined && Number.isFinite(input.currentPrice)
       ? input.currentPrice
-      : tvPriceBus.getLatestPrice(fullSym);
+      : marketPriceBus.getLatestPrice(fullSym);
 
   const alert: PriceAlert = {
     id: `alt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -369,7 +369,7 @@ export function updateAlert(
   const nextAlerts = cur.alerts.map((a) => {
     if (a.id !== id) return a;
     changed = true;
-    const nextSymbol = patch.symbol ? toFullTvSymbol(patch.symbol) : a.symbol;
+    const nextSymbol = patch.symbol ? toFullSymbol(patch.symbol) : a.symbol;
     const resetEval =
       patch.symbol !== undefined ||
       patch.condition !== undefined ||
@@ -379,7 +379,7 @@ export function updateAlert(
       ...patch,
       symbol: nextSymbol,
       display: displayFromSymbol(nextSymbol),
-      lastEvalPrice: resetEval ? tvPriceBus.getLatestPrice(nextSymbol) : a.lastEvalPrice,
+      lastEvalPrice: resetEval ? marketPriceBus.getLatestPrice(nextSymbol) : a.lastEvalPrice,
       lastNotifiedAt: resetEval ? undefined : a.lastNotifiedAt,
     };
   });
@@ -401,7 +401,7 @@ export function toggleAlertStatus(id: string): void {
     return {
       ...a,
       status: 'active' as const,
-      lastEvalPrice: tvPriceBus.getLatestPrice(a.symbol),
+      lastEvalPrice: marketPriceBus.getLatestPrice(a.symbol),
       lastNotifiedAt: undefined,
     };
   });
@@ -411,7 +411,7 @@ export function toggleAlertStatus(id: string): void {
     reactivatedSym &&
     (reactivatedCond === 'greater_than' || reactivatedCond === 'less_than')
   ) {
-    const latest = tvPriceBus.getLatestPrice(reactivatedSym);
+    const latest = marketPriceBus.getLatestPrice(reactivatedSym);
     if (latest !== undefined) {
       queueMicrotask(() => evaluatePriceForAlerts(reactivatedSym!, latest));
     }
@@ -616,7 +616,7 @@ export function usePriceAlertEngine(): void {
   const { alerts } = useAlerts();
 
   useEffect(() => {
-    return tvPriceBus.onPrice((sym, price) => {
+    return marketPriceBus.onPrice((sym, price) => {
       evaluatePriceForAlerts(sym, price);
     });
   }, []);
@@ -645,7 +645,7 @@ export function usePriceAlertEngine(): void {
         if (!qMap || !alive) return;
         for (const [sym, q] of Object.entries(qMap)) {
           if (typeof q?.lp === 'number' && Number.isFinite(q.lp)) {
-            tvPriceBus.emit(sym, q.lp);
+            marketPriceBus.emit(sym, q.lp);
             evaluatePriceForAlerts(sym, q.lp);
           }
         }

@@ -1,4 +1,4 @@
-import { sameTvSymbol } from './tradingViewProvider';
+import { sameSymbol } from './marketProvider';
 import { normalizeSyncGroupId, type SyncGroupId } from './multiWindowSync';
 
 export interface AuthUser {
@@ -757,10 +757,10 @@ function findMatchingCloudCell(
 ): ChartCellLike | null {
   if (!localSymbol) return null;
   const byId = localId ? cloudCharts.find((c) => c.id === localId) : undefined;
-  if (byId && sameTvSymbol(resolveCellSymbol(byId), localSymbol)) {
+  if (byId && sameSymbol(resolveCellSymbol(byId), localSymbol)) {
     return byId;
   }
-  return cloudCharts.find((c) => sameTvSymbol(resolveCellSymbol(c), localSymbol)) ?? null;
+  return cloudCharts.find((c) => sameSymbol(resolveCellSymbol(c), localSymbol)) ?? null;
 }
 
 function mergeActiveWorkspacePreservingViewport(
@@ -829,7 +829,7 @@ function mergeActiveWorkspacePreservingViewport(
       }
       const counterpart = cloudCharts[idx];
       const counterpartSym = resolveCellSymbol(counterpart);
-      if (!remoteFocusedSymbol && counterpartSym && lcSym && !sameTvSymbol(counterpartSym, lcSym)) {
+      if (!remoteFocusedSymbol && counterpartSym && lcSym && !sameSymbol(counterpartSym, lcSym)) {
         remoteFocusedSymbol = counterpartSym;
       }
       return lc;
@@ -847,7 +847,7 @@ function mergeActiveWorkspacePreservingViewport(
     if (activeMatched) {
       const mergedCharts = cloudCharts.map((cc) => {
         const ccSym = resolveCellSymbol(cc);
-        const lcMatch = localCharts.find((lc) => sameTvSymbol(resolveCellSymbol(lc), ccSym));
+        const lcMatch = localCharts.find((lc) => sameSymbol(resolveCellSymbol(lc), ccSym));
         if (!lcMatch) return cc;
         return {
           ...cc,
@@ -871,7 +871,7 @@ function mergeActiveWorkspacePreservingViewport(
         timezone: cloudDoc.timezone ?? localDoc.timezone,
         panels: cloudDoc.panels ?? localDoc.panels,
       };
-      if (cloudActiveSym && (!localActiveSym || !sameTvSymbol(cloudActiveSym, localActiveSym))) {
+      if (cloudActiveSym && (!localActiveSym || !sameSymbol(cloudActiveSym, localActiveSym))) {
         remoteFocusedSymbol = cloudActiveSym;
       }
     }

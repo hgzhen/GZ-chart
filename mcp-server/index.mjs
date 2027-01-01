@@ -153,13 +153,14 @@ server.registerTool(
 server.registerTool(
   'search_symbols',
   {
-    description: '在 GZchart 真实数据源（Binance 合约/现货 + IC Markets cTrader）中检索品种代码',
+    description: '在 GZchart 真实数据源中检索品种代码（支持全部已加载数据源）',
     inputSchema: {
-      query: z.string().default('').describe('搜索关键词（代码或名称，如 BTC、XAUUSD、USTEC、黄金）'),
+      query: z.string().default('').describe('搜索关键词（代码或名称，如 BTC、ETH、黄金）'),
       market: z
-        .enum(['all', 'futures', 'spot', 'ctrader'])
+        .string()
+        .default('all')
         .optional()
-        .describe('数据源筛选：all / futures / spot / ctrader'),
+        .describe('数据源筛选，如 all / futures / spot 或服务端已启用的数据源 ID'),
       limit: z.number().int().min(1).max(100).optional().describe('返回条数（默认 25）'),
     },
   },
@@ -197,7 +198,7 @@ server.registerTool(
     description:
       '获取指定品种和周期的精确 OHLCV K线数据与高低点摘要（单次最多 1500 根，支持 endTime 游标向前回溯），用于计算支撑阻力、趋势线锚点、FVG/OB 区间或斐波那契极值',
     inputSchema: {
-      symbol: z.string().describe('完整品种代码，例如 BINANCE:BTCUSDT.P 或 ICMARKETS:XAUUSD'),
+      symbol: z.string().describe('完整品种代码，例如 BINANCE:BTCUSDT.P 或 BINANCE:ETHUSDT.P'),
       timeframe: z
         .string()
         .default('15')
@@ -261,7 +262,7 @@ server.registerTool(
     description: '查看指定工作区（默认活跃工作区）与指定品种上的全部已有绘图（包含手动绘图与 Agent 绘图）',
     inputSchema: {
       workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID'),
-      symbol: z.string().optional().describe('可选品种代码（如 ICMARKETS:XAUUSD），可查看该品种隔离保存的绘图'),
+      symbol: z.string().optional().describe('可选品种代码（如 BINANCE:BTCUSDT.P），可查看该品种隔离保存的绘图'),
     },
   },
   wrap(async ({ workspace, symbol } = {}) => {
@@ -280,7 +281,7 @@ server.registerTool(
       '向目标工作区（默认活跃工作区）主图批量添加结构化绘图并毫秒级推送到在线网页/桌面端渲染。指定 workspace 时仅更新该工作区而不打断用户当前正在浏览的标签页；传入不同 symbol/timeframe 时自动切换该工作区主图至目标品种并按品种独立隔离存储。',
     inputSchema: {
       workspace: z.string().optional().describe('可选目标工作区名称（如 AI）或 ID；强烈建议用于隔离受保护工作区'),
-      symbol: z.string().optional().describe('目标品种（如 ICMARKETS:XAUUSD）；传入且不同时自动切过去画并按品种隔离保存'),
+      symbol: z.string().optional().describe('目标品种（如 BINANCE:BTCUSDT.P）；传入且不同时自动切过去画并按品种隔离保存'),
       timeframe: z.string().optional().describe('目标周期（如 15 / 60 / D）；可选'),
       replaceAll: z.boolean().optional().describe('是否先清空目标品种已有全部绘图再绘制（默认 false 追加）'),
       drawings: z.array(DrawingItemSchema).min(1).describe('待绘制的图形数组'),
@@ -378,7 +379,7 @@ server.registerTool(
   {
     description: '在指定品种的关键价位创建价格警报（同步触发服务端 24h 监控与微信推送）',
     inputSchema: {
-      symbol: z.string().describe('品种代码，如 ICMARKETS:XAUUSD 或 BINANCE:BTCUSDT.P'),
+      symbol: z.string().describe('品种代码，如 BINANCE:BTCUSDT.P 或 BINANCE:ETHUSDT.P'),
       targetPrice: z.number().positive().describe('目标触发价格'),
       condition: z
         .enum(['crossing', 'crossing_up', 'crossing_down', 'greater_than', 'less_than'])
@@ -419,7 +420,7 @@ server.registerTool(
     description:
       '不创建假价格警报，直接通过服务端微信测试号发送结构化行情/风控通知卡片（点击卡片直达对应品种与周期；自带 10 秒去重与每分钟 10 条防刷屏保护）',
     inputSchema: {
-      symbol: z.string().optional().describe('可选品种代码（如 ICMARKETS:USTEC；默认回退当前主图品种）'),
+      symbol: z.string().optional().describe('可选品种代码（如 BINANCE:BTCUSDT.P；默认回退当前主图品种）'),
       timeframe: z.string().optional().describe('可选周期（如 5 / 15 / 60；用于拼接微信跳转链接 &tf=）'),
       title: z.string().min(1).describe('通知标题/触发原因（如 "模拟开空成交"、"到达 1:1.5 移至保本"）'),
       price: z.union([z.number(), z.string()]).optional().describe('可选价格展示值（不填自动取标记价或 "-"）'),

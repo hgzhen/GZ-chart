@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { toFullTvSymbol } from '../chart/tradingViewProvider';
+import {
+  getProviderMetaForSymbol,
+  supportsDepthForSymbol,
+  toFullSymbol,
+} from '../chart/marketProvider';
 
 interface DomWidgetProps {
   open: boolean;
@@ -41,8 +45,8 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
   useEffect(() => {
     if (!open) return;
     let closed = false;
-    const tvSymbol = toFullTvSymbol(symbol);
-    const isCtrader = tvSymbol.startsWith('ICMARKETS:') || tvSymbol.startsWith('CTRADER:');
+    const tvSymbol = toFullSymbol(symbol);
+    const hasDepth = supportsDepthForSymbol(tvSymbol);
     let prevPrice = lastPrice ?? 0;
 
     setQuote(null);
@@ -70,9 +74,9 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
       try {
         const [qRes, dRes] = await Promise.all([
           fetch(`/api/market/quotes?symbols=${encodeURIComponent(tvSymbol)}`),
-          isCtrader
-            ? Promise.resolve(null)
-            : fetch(`/api/market/depth?symbol=${encodeURIComponent(tvSymbol)}&limit=10`),
+          hasDepth
+            ? fetch(`/api/market/depth?symbol=${encodeURIComponent(tvSymbol)}&limit=10`)
+            : Promise.resolve(null),
         ]);
         if (closed) return;
         const next: TvQuote = {};
@@ -179,8 +183,8 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
 
   if (!open) return null;
 
-  const tvSymUpper = toFullTvSymbol(symbol);
-  const isCtraderSymbol = tvSymUpper.startsWith('ICMARKETS:') || tvSymUpper.startsWith('CTRADER:');
+  const tvSymUpper = toFullSymbol(symbol);
+  const providerName = getProviderMetaForSymbol(tvSymUpper)?.name;
   const displayLast = quote?.lp ?? lastPrice;
   const bid = quote?.bid ?? quote?.bids?.[0]?.[0];
   const ask = quote?.ask ?? quote?.asks?.[0]?.[0];
@@ -224,9 +228,9 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
         <span>{tvSymUpper}</span>
         <span style={{ color: wsStatus === 'live' ? 'var(--of-up)' : 'var(--of-text-muted)' }}>
           {wsStatus === 'live'
-            ? isCtraderSymbol
-              ? '● cTrader 实时'
-              : '● Binance 实时'
+            ? providerName
+              ? `● ${providerName} 实时`
+              : '● 实时行情'
             : wsStatus === 'error'
               ? '● 异常'
               : '● 连接中'}
@@ -348,7 +352,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
               {tape.length === 0 && (
                 <tr>
                   <td colSpan={3} style={{ textAlign: 'center', color: 'var(--of-text-muted)', padding: 16 }}>
-                    {isCtraderSymbol ? '正在等待 cTrader 实时报价跳动...' : '正在等待 Binance 实时成交跳动...'}
+                    {providerName ? `正在等待 ${providerName} 实时跳动...` : '正在等待实时报价跳动...'}
                   </td>
                 </tr>
               )}

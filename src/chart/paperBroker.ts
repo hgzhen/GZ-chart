@@ -1,4 +1,4 @@
-import { toFullTvSymbol } from './tradingViewProvider';
+import { toFullSymbol } from './marketProvider';
 import { notifySyncedStorageChange } from './cloudSync';
 
 export interface PaperBar {
@@ -196,7 +196,7 @@ function makeId(prefix: string): string {
 }
 
 export function normalizePaperSymbol(symbol: string): string {
-  return toFullTvSymbol(symbol || '');
+  return toFullSymbol(symbol || '');
 }
 
 /**

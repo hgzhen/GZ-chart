@@ -378,20 +378,15 @@ function resolveTf(tf) {
 export function isBinanceSymbol(raw) {
   const s = String(raw || '').trim().toUpperCase();
   if (!s) return false;
-  if (s.startsWith('ICMARKETS:') || s.startsWith('CTRADER:')) return false;
-  if (
+  return (
     s.startsWith('BINANCE:') ||
     s.startsWith('BINANCE_SPOT:') ||
     s.startsWith('BINANCE_FUTURES:')
-  ) {
-    return true;
-  }
-  return !s.includes(':');
+  );
 }
 
 export function parseBinanceSymbol(raw) {
-  let clean = String(raw || '').trim().toUpperCase();
-  if (clean.startsWith('TV:')) clean = clean.slice(3);
+  const clean = String(raw || '').trim().toUpperCase();
 
   let prefix = '';
   let ticker = clean;
@@ -2032,5 +2027,124 @@ export async function watchBinanceQuotes(symbols, { onData, onError }) {
       flushTimers.clear();
       await Promise.allSettled(handles.map((h) => h.stop()));
     },
+  };
+}
+
+const BINANCE_DEFAULT_CATALOG = {
+  binance: [
+    { ticker: 'BTCUSDT.P', description: 'BTC/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'ETHUSDT.P', description: 'ETH/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'SOLUSDT.P', description: 'SOL/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'BNBUSDT.P', description: 'BNB/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'XRPUSDT.P', description: 'XRP/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'DOGEUSDT.P', description: 'DOGE/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'SUIUSDT.P', description: 'SUI/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'BTCUSD_PERP', description: 'BTC/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'ETHUSD_PERP', description: 'ETH/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'TSLAUSDT.P', description: 'TSLA/USDT (Binance 永续合约 · 美股/股票合约)', type: 'stock', prefix: 'BINANCE' },
+    { ticker: 'NVDAUSDT.P', description: 'NVDA/USDT (Binance 永续合约 · 美股/股票合约)', type: 'stock', prefix: 'BINANCE' },
+    { ticker: 'XAUUSDT.P', description: 'XAU/USDT (Binance 永续合约 · 贵金属)', type: 'commodity', prefix: 'BINANCE' },
+    { ticker: 'BTCUSDT', description: 'BTC/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'ETHUSDT', description: 'ETH/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'SOLUSDT', description: 'SOL/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'BNBUSDT', description: 'BNB/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+  ],
+  binance_futures: [
+    { ticker: 'BTCUSDT.P', description: 'BTC/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'ETHUSDT.P', description: 'ETH/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'SOLUSDT.P', description: 'SOL/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'BNBUSDT.P', description: 'BNB/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'BTCUSD_PERP', description: 'BTC/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
+    { ticker: 'ETHUSD_PERP', description: 'ETH/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
+  ],
+  binance_spot: [
+    { ticker: 'BTCUSDT', description: 'BTC/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'ETHUSDT', description: 'ETH/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'SOLUSDT', description: 'SOL/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'BNBUSDT', description: 'BNB/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'XRPUSDT', description: 'XRP/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+    { ticker: 'DOGEUSDT', description: 'DOGE/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+  ],
+};
+
+export function createProvider() {
+  return {
+    id: 'binance',
+    name: 'Binance',
+    priority: 10,
+    isDefaultFallback: true,
+    is247: true,
+    defaultSymbol: 'BINANCE:BTCUSDT.P',
+    exchanges: ['binance', 'binance_spot', 'binance_futures'],
+    sourceTabs: [
+      {
+        id: 'futures',
+        label: 'Binance 合约',
+        shortLabel: 'BN',
+        badgeColor: '#F0B90B',
+        tone: 'futures',
+        marketParam: 'futures',
+        categories: [
+          { id: 'all', label: '全部分类' },
+          { id: 'crypto', label: '加密货币' },
+          { id: 'stock', label: '美股/股票合约' },
+          { id: 'tradfi', label: 'ETF/传统金融' },
+          { id: 'metal', label: '贵金属' },
+          { id: 'commodity', label: '原油/大宗' },
+        ],
+      },
+      {
+        id: 'spot',
+        label: 'Binance 现货',
+        shortLabel: 'BN',
+        badgeColor: '#D99B00',
+        tone: 'spot',
+        marketParam: 'spot',
+        categories: [
+          { id: 'all', label: '全部分类' },
+          { id: 'crypto', label: '加密货币' },
+          { id: 'stock', label: '股票代币' },
+          { id: 'tradfi', label: 'ETF/法币' },
+          { id: 'metal', label: '贵金属/RWA' },
+        ],
+      },
+    ],
+    defaultCatalog: BINANCE_DEFAULT_CATALOG,
+    isConfigured: () => true,
+    getStatus: () => ({
+      enabled: true,
+      configured: true,
+      rateLimit: getBinanceRateLimitStatus(),
+    }),
+    matchesSymbol: (sym) => isBinanceSymbol(sym),
+    matchesMarketFilter: (m) => ['binance', 'futures', 'spot', 'um', 'cm'].includes(m),
+    getCatalog: (market, category) => getBinanceCatalog(market === 'binance' ? 'all' : market, category),
+    getCategoryCounts: (market) => getBinanceCategoryCounts(market === 'binance' ? 'all' : market),
+    getFeaturedSymbols: async () => {
+      const settled = await Promise.allSettled([
+        searchBinanceSymbols('', 'um', 'crypto', 16),
+        searchBinanceSymbols('', 'um', 'stock', 12),
+        searchBinanceSymbols('', 'um', 'metal', 6),
+        searchBinanceSymbols('', 'spot', 'crypto', 8),
+        searchBinanceSymbols('', 'spot', 'stock', 8),
+      ]);
+      return settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+    },
+    searchSymbols: (q, market, category, limit) =>
+      searchBinanceSymbols(q, market === 'binance' ? 'all' : market, category, limit),
+    getSymbolInfo: (symbol) => getBinanceSymbolInfo(symbol),
+    getCandles: async (opts) => {
+      const binRes = await getBinanceCandles(opts);
+      return {
+        bars: binRes.bars,
+        source: 'binance',
+        market: binRes.market,
+        symbol: binRes.symbol,
+      };
+    },
+    getQuotes: (symbols) => getBinanceQuotes(symbols),
+    getDepth: (symbol, limit) => getBinanceDepth(symbol, limit),
+    watchCandle: (symbol, timeframe, handlers) => watchBinanceCandle(symbol, timeframe, handlers),
+    watchQuotes: (symbols, handlers) => watchBinanceQuotes(symbols, handlers),
   };
 }

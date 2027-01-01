@@ -5,13 +5,17 @@ import { SURFACE_OPEN_EVENT } from '@luxalgo/vela/ui';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 import zhHans from '@luxalgo/vela/locales/zh-Hans';
 import {
-  createTradingViewProviders,
+  createMarketProviders,
   estimateTimeframeMs,
-  sameTvSymbol,
+  extractExchangePrefix,
+  getMergedDefaultCatalogs,
+  MarketDataProvider,
+  sameSymbol,
   setReplayHistoryAnchor,
-  toFullTvSymbol,
-  tvPriceBus,
-} from './tradingViewProvider';
+  subscribeProvidersMeta,
+  toFullSymbol,
+  marketPriceBus,
+} from './marketProvider';
 import {
   DEFAULT_SYNC_GROUP_OPTIONS,
   getWindowSyncId,
@@ -268,6 +272,12 @@ export function VelaHost({
         '<img class="gz-chart-brand-logo gz-chart-brand-logo--light" src="/gz-logo-light.png" alt="GZchart" draggable="false" />',
     });
 
+    const initialProviders = createMarketProviders([
+      extractExchangePrefix(initialSymbol),
+      extractExchangePrefix(toFullSymbol(initialSymbol)),
+    ]);
+    const registeredExchanges = new Set(Object.keys(initialProviders).map((k) => k.toLowerCase()));
+
     const ws = new VelaWorkspace(el, {
       layout: '1',
       symbol: initialSymbol,
@@ -288,7 +298,25 @@ export function VelaHost({
       engines: {
         pine: () => new PineWorkerEngine(),
       },
-      providers: createTradingViewProviders(),
+      providers: initialProviders,
+    });
+
+    const unsubProvidersMeta = subscribeProvidersMeta((meta) => {
+      const feed = (ws as unknown as {
+        feed?: { registerProvider?: (name: string, provider: unknown) => void };
+      }).feed;
+      if (typeof feed?.registerProvider !== 'function') return;
+      const catalogs = getMergedDefaultCatalogs();
+      for (const rawEx of meta.exchanges || []) {
+        const ex = rawEx.trim().toLowerCase();
+        if (!ex || registeredExchanges.has(ex)) continue;
+        registeredExchanges.add(ex);
+        try {
+          feed.registerProvider(ex, new MarketDataProvider(ex.toUpperCase(), catalogs[ex] ?? []));
+        } catch {
+          // ignore if workspace is mid-destroy
+        }
+      }
     });
 
     wsRef.current = ws;
@@ -427,7 +455,7 @@ export function VelaHost({
       const activeSym = activeCell.symbol || initialSymbol;
       const displaySym = activeSym.includes(':') ? activeSym.split(':', 2)[1] : activeSym;
       const allCells = typeof ws.cells === 'function' ? ws.cells() : [activeCell];
-      const matchingCells = allCells.filter((c) => sameTvSymbol(c.symbol || '', activeSym));
+      const matchingCells = allCells.filter((c) => sameSymbol(c.symbol || '', activeSym));
       const targets = matchingCells.length > 0 ? matchingCells : [activeCell];
 
       let total = 0;
@@ -584,7 +612,7 @@ export function VelaHost({
         const guardMatches =
           remoteSymbolGuard !== null &&
           now < remoteSymbolGuard.until &&
-          sameTvSymbol(sym, remoteSymbolGuard.value);
+          sameSymbol(sym, remoteSymbolGuard.value);
         remoteSymbolGuard = null;
         if (!guardMatches && group !== 'none' && opts.symbol) {
           multiWindowSyncBus.broadcastSymbol(group, sym);
@@ -611,7 +639,7 @@ export function VelaHost({
       const tf = cell.timeframe || initialTimeframe;
       setReplayOverlaySymbol(sym);
       setPositionLabelSymbol(sym);
-      const livePrice = tvPriceBus.getLatestPrice(sym);
+      const livePrice = marketPriceBus.getLatestPrice(sym);
 
       maybeBroadcastActiveMarket(sym, tf);
 
@@ -623,11 +651,11 @@ export function VelaHost({
       });
     };
 
-    const unsubPrice = tvPriceBus.onPrice((ticker, price) => {
+    const unsubPrice = marketPriceBus.onPrice((ticker, price) => {
       const cell = ws.active;
       if (!cell) return;
       const activeSym = cell.symbol || initialSymbol;
-      if (sameTvSymbol(ticker, activeSym)) {
+      if (sameSymbol(ticker, activeSym)) {
         onMarketChangeRef.current({
           symbol: activeSym,
           timeframe: cell.timeframe || initialTimeframe,
@@ -845,7 +873,7 @@ export function VelaHost({
             if (msg.time === null) {
               c.chart.renderer.setExternalCrosshair?.(null, null);
             } else {
-              const comparable = Boolean(msg.symbol && c.symbol && sameTvSymbol(c.symbol, msg.symbol));
+              const comparable = Boolean(msg.symbol && c.symbol && sameSymbol(c.symbol, msg.symbol));
               c.chart.renderer.setExternalCrosshair?.(msg.time, comparable ? (msg.price ?? null) : null);
             }
           } catch {
@@ -857,7 +885,7 @@ export function VelaHost({
       if (msg.type === 'symbol') {
         if (!opts.symbol || !ws.active) return;
         const curSym = ws.active.symbol || '';
-        if (sameTvSymbol(curSym, msg.symbol)) return;
+        if (sameSymbol(curSym, msg.symbol)) return;
         remoteSymbolGuard = { value: msg.symbol, until: Date.now() + 2000 };
         lastBroadcastSymbol = msg.symbol;
         ws.active.setSymbol(msg.symbol);
@@ -1121,6 +1149,7 @@ export function VelaHost({
         multiWindowSyncBus.broadcastCrosshair(syncGroupRef.current, null, null, '');
       }
       unsubPrice();
+      unsubProvidersMeta();
       unsubs.forEach((u) => u());
       onFullscreenChangeRef.current(false);
       setReplayHistoryAnchor(null);

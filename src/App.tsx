@@ -50,8 +50,8 @@ import {
   getReplayHistoryAnchor,
   onMarketRateLimit,
   setReplayHistoryAnchor,
-  toFullTvSymbol,
-} from './chart/tradingViewProvider';
+  toFullSymbol,
+} from './chart/marketProvider';
 import type { ReplayExtenderHandle, ReplayNotice } from './chart/replayExtender';
 import { replayBroker, type ReplayBar as BrokerReplayBar } from './chart/replayBroker';
 import {
@@ -172,7 +172,7 @@ function readInitialDeepLinkTarget(): DeepLinkTarget | null {
     const params = new URLSearchParams(window.location.search);
     const rawSym = params.get('symbol')?.trim();
     if (!rawSym) return null;
-    const symbol = toFullTvSymbol(rawSym);
+    const symbol = toFullSymbol(rawSym);
     if (!symbol) return null;
     const rawTf = params.get('tf')?.trim();
     return {
@@ -188,7 +188,7 @@ function applyDeepLinkToTabs(
   saved: { tabs: WorkspaceTab[]; activeTabId: string },
   target: DeepLinkTarget
 ): { tabs: WorkspaceTab[]; activeTabId: string } {
-  const existing = saved.tabs.find((t) => toFullTvSymbol(t.symbol) === target.symbol);
+  const existing = saved.tabs.find((t) => toFullSymbol(t.symbol) === target.symbol);
   if (existing) {
     return {
       tabs: saved.tabs.map((t) =>
@@ -2017,10 +2017,10 @@ export function App() {
       setReplaySpeedMs(nextSpeed);
 
       try {
-        const targetSym = toFullTvSymbol(record.symbol);
+        const targetSym = toFullSymbol(record.symbol);
         const targetTf = record.timeframe || '5';
         const activeCell = ws.active;
-        const curSym = toFullTvSymbol(activeCell?.symbol || marketSymbolRef.current);
+        const curSym = toFullSymbol(activeCell?.symbol || marketSymbolRef.current);
         const curTf = String(activeCell?.timeframe || marketTimeframeRef.current || '5');
         let switchedMarket = false;
 

@@ -1,6 +1,6 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { notifySyncedStorageChange } from './cloudSync';
-import { estimateTimeframeMs } from './tradingViewProvider';
+import { estimateTimeframeMs } from './marketProvider';
 import { getActiveChartBars } from './replayOverlay';
 
 export const LONG_POSITION_TYPE = 'position_long';

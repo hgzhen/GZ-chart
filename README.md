@@ -5,7 +5,7 @@
     <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    Open-source self-hosted charting terminal — pluggable bring-your-own market data, bar replay, paper trading, custom indicator scripting &amp; AI Agent MCP.<br />
+    Open-source self-hosted charting terminal — built-in Binance, OKX &amp; Bybit public feeds, pluggable data plugins, bar replay, paper trading, custom indicator scripting &amp; AI Agent MCP.<br />
     Paired with a lightweight <strong>Rust + Tauri v2</strong> Windows desktop client with native borderless multi-window support.
   </p>
   <p>
@@ -22,10 +22,13 @@
 
 ## Key Features
 
-### 1. Pluggable Market Data Architecture (Bring Your Own Data)
-- **Adapter-Based Feed Design**: GZchart does not bundle or redistribute third-party market feeds. If you fork or self-host this project, connect your own licensed exchange, broker, or custom data source through a unified backend bridge (REST historical bar paging + WebSocket real-time tick/bar streaming) normalized into a standard OHLCV schema.
-- **Local Disk Range Caching & Resilience**: built-in local range cache for historical bars, upstream rate-limit (`429`) cooldown protection, automatic reconnect/session renewal hooks, and cached history fallback during market closures or upstream outages.
-- **Flexible Session & Resampling Pipeline**: supports configurable daily baseline change calculations (e.g. **UTC 00:00** reset) and server/client-side bar resampling for arbitrary custom timeframes.
+### 1. Built-in Public Feeds &amp; Pluggable Provider Architecture
+- **Out-of-the-Box Public API Providers (No API Key Required)**:
+  - **Binance**: USD-M / Coin-M Futures &amp; Spot (REST history paging, WebSocket live bars/quotes/depth, rate-limit protection).
+  - **OKX**: Perpetual Swap &amp; Spot (multi-page REST history, WebSocket business candles &amp; public ticker/orderbook streams).
+  - **Bybit**: Linear / Inverse Perpetual &amp; Spot (cursor instrument sync, REST history paging, WebSocket snapshot+delta ticker/orderbook streams).
+- **Plugin Registry (`server/providers/registry.mjs`)**: auto-discovers built-in providers under `server/providers/` and optional external/private plugins from `server/providers.local/` (gitignored; overridable via `GZCHART_EXTRA_PROVIDERS_DIR`). Toggle any source with `ENABLED_PROVIDERS` / `DISABLED_PROVIDERS` in `.env`, and the frontend discovers source tabs, categories, badges, and capabilities dynamically via `GET /api/market/providers`.
+- **Bounded Local Disk Cache &amp; UTC 00:00 Daily Baseline**: shared LRU memory + debounced atomic disk range cache (`server/providers/_diskCache.mjs`, capped bars and file count per provider), automatic reconnects, composite timeframe resampling (`45m` / `3h` / `8h` / `3d`), and unified **UTC 00:00** daily change calculations.
 
 ### 2. Browser Tab Bar & Multi-Screen Sync
 - **Browser-Style Multi-Workspace Top Tab Bar (`36px`)**:
@@ -80,7 +83,9 @@
 ```text
 .
 ├── src/                         # Web frontend (VelaHost, multi-window sync, paper trading, UI)
-├── server/                      # Node.js backend (Market Data Bridge / Disk Cache / Auth / Sync / Alerts / MCP API)
+├── server/                      # Node.js backend (Auth / Sync / Alerts / MCP API)
+│   ├── providers/               # Built-in public plugins (registry.mjs, _diskCache.mjs, binance.mjs, okx.mjs, bybit.mjs)
+│   └── providers.local/         # Optional external/private plugins (gitignored, not in repo)
 ├── public/                      # Static assets and brand icons
 ├── desktop-client/              # Rust + Tauri v2 Windows desktop client
 │   ├── releases/V1.04/          # Archived NSIS installer (GZchart_1.0.4_x64-setup.exe)
@@ -141,6 +146,19 @@ docker run -d \
   -v /path/to/gzchart/.env:/app/.env \
   gzchart:latest
 ```
+
+### Optional: Mounting External / Private Provider Plugins
+
+The public Docker images intentionally exclude private provider code and dependencies. To load custom plugins at runtime without maintaining a fork:
+
+1. Place your plugin `.mjs` files and an optional `package.json` inside `/path/to/providers.local` on the host, then run `npm install --omit=dev` in that directory (Node.js 22 ESM resolves packages inside `/app/server/providers.local/node_modules` automatically when loaded via `pathToFileURL`).
+2. Add a read-only bind mount to `docker run`:
+
+```bash
+  -v /path/to/providers.local:/app/server/providers.local:ro
+```
+
+You can also override the plugin directory path with `-e GZCHART_EXTRA_PROVIDERS_DIR=/custom/dir`, or filter active providers via `ENABLED_PROVIDERS` / `DISABLED_PROVIDERS`.
 
 ### Option 2: Low-RAM VPS Prebuilt Deployment
 

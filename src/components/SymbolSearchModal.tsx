@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Loader2, Search, Star, X } from 'lucide-react';
-import { sameTvSymbol, toFullTvSymbol, toVelaTvSymbol } from '../chart/tradingViewProvider';
 import {
-  CATEGORY_TABS_BY_SOURCE,
-  SOURCE_TABS,
+  fetchMarketProviders,
+  getLoadedProvidersMeta,
+  sameSymbol,
+  subscribeProvidersMeta,
+  toFullSymbol,
+  toVelaSymbol,
+  type ProvidersMetaPayload,
+} from '../chart/marketProvider';
+import {
+  getDynamicCategoriesForSource,
+  getDynamicSourceTabs,
   searchHitToWatchlistItem,
   useWatchlist,
   type CategoryCountsMap,
@@ -54,11 +62,11 @@ function loadRecentSymbols(): SearchSymbolHit[] {
 }
 
 function recordRecentSymbol(hit: SearchSymbolHit): SearchSymbolHit[] {
-  const canonical = toFullTvSymbol(toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol));
+  const canonical = toFullSymbol(toVelaSymbol(hit.prefix || hit.exchange, hit.symbol));
   const cur = loadRecentSymbols();
   const next = [
     hit,
-    ...cur.filter((item) => toFullTvSymbol(toVelaTvSymbol(item.prefix || item.exchange, item.symbol)) !== canonical),
+    ...cur.filter((item) => toFullSymbol(toVelaSymbol(item.prefix || item.exchange, item.symbol)) !== canonical),
   ].slice(0, MAX_RECENT_SYMBOLS);
   try {
     window.localStorage.setItem(RECENT_SYMBOLS_KEY, JSON.stringify(next));
@@ -68,30 +76,95 @@ function recordRecentSymbol(hit: SearchSymbolHit): SearchSymbolHit[] {
   return next;
 }
 
-function getSourceMeta(hit: SearchSymbolHit): { label: string; short: string; tone: string } {
-  if (hit.market === 'ctrader' || hit.exchange === 'ICMARKETS' || hit.prefix === 'ICMARKETS') {
-    return { label: 'IC Markets', short: 'IC', tone: 'ctrader' };
-  }
+function getSourceMeta(
+  hit: SearchSymbolHit,
+  meta: ProvidersMetaPayload
+): { label: string; short: string; tone: string; badgeColor?: string } {
   const ex = (hit.exchange || hit.prefix || '').toUpperCase();
-  if (
-    hit.market === 'tradingview' ||
-    hit.source === 'tradingview' ||
-    (ex && !ex.startsWith('BINANCE'))
-  ) {
-    return { label: `${ex || 'TradingView'} · TV`, short: 'TV', tone: 'tradingview' };
+  const market = (hit.market || '').toLowerCase();
+  const source = (hit.source || '').toLowerCase();
+
+  if (market === 'um') {
+    const tab = meta.sourceTabs?.find((t) => t.id === 'futures');
+    return {
+      label: tab?.label || 'Binance 合约',
+      short: tab?.shortLabel || 'BN',
+      tone: tab?.tone || 'futures',
+      badgeColor: tab?.badgeColor,
+    };
   }
-  if (hit.market === 'um') {
-    return { label: 'Binance 合约', short: 'BN', tone: 'futures' };
+  if (market === 'cm') {
+    const tab = meta.sourceTabs?.find((t) => t.id === 'futures');
+    return {
+      label: 'Binance 币本位',
+      short: tab?.shortLabel || 'BN',
+      tone: tab?.tone || 'futures',
+      badgeColor: tab?.badgeColor,
+    };
   }
-  if (hit.market === 'cm') {
-    return { label: 'Binance 币本位', short: 'BN', tone: 'futures' };
+  if (market === 'spot') {
+    const tab = meta.sourceTabs?.find((t) => t.id === 'spot');
+    return {
+      label: tab?.label || 'Binance 现货',
+      short: tab?.shortLabel || 'BN',
+      tone: tab?.tone || 'spot',
+      badgeColor: tab?.badgeColor,
+    };
   }
-  return { label: 'Binance 现货', short: 'BN', tone: 'spot' };
+
+  for (const p of meta.providers || []) {
+    if (source && p.id.toLowerCase() === source) {
+      const tab = p.sourceTabs?.find(
+        (t) => market && (t.id.toLowerCase() === market || t.marketParam?.toLowerCase() === market)
+      ) ?? p.sourceTabs?.[0];
+      if (tab) {
+        const label = p.exchanges.length > 2 && ex ? `${ex} · ${tab.shortLabel || p.name}` : tab.label || p.name;
+        return { label, short: tab.shortLabel || p.id.slice(0, 2).toUpperCase(), tone: tab.tone || 'feed', badgeColor: tab.badgeColor };
+      }
+    }
+  }
+  for (const tab of meta.sourceTabs || []) {
+    if (market && (tab.id.toLowerCase() === market || tab.marketParam?.toLowerCase() === market)) {
+      const p = meta.providers?.find((x) => x.id === tab.providerId);
+      const label = p && p.exchanges.length > 2 && ex ? `${ex} · ${tab.shortLabel || p.name}` : tab.label;
+      return { label, short: tab.shortLabel || tab.id.slice(0, 2).toUpperCase(), tone: tab.tone || 'feed', badgeColor: tab.badgeColor };
+    }
+  }
+  if (ex) {
+    const exLower = ex.toLowerCase();
+    for (const p of meta.providers || []) {
+      if ((p.exchanges || []).some((e) => e.toLowerCase() === exLower)) {
+        const tab = p.sourceTabs?.[0];
+        if (tab) {
+          const label = p.exchanges.length > 2 ? `${ex} · ${tab.shortLabel || p.name}` : tab.label || p.name;
+          return { label, short: tab.shortLabel || p.id.slice(0, 2).toUpperCase(), tone: tab.tone || 'feed', badgeColor: tab.badgeColor };
+        }
+      }
+    }
+  }
+  const wrapperProvider = meta.providers?.find((p) => Boolean(p.wrapperPrefix));
+  if (wrapperProvider?.sourceTabs?.[0] && ex && !ex.startsWith('BINANCE')) {
+    const tab = wrapperProvider.sourceTabs[0];
+    return {
+      label: `${ex} · ${tab.shortLabel || wrapperProvider.name}`,
+      short: tab.shortLabel || wrapperProvider.id.slice(0, 2).toUpperCase(),
+      tone: tab.tone || 'feed',
+      badgeColor: tab.badgeColor,
+    };
+  }
+  return {
+    label: ex || '行情',
+    short: (ex || 'MK').slice(0, 2).toUpperCase(),
+    tone: 'spot',
+  };
 }
 
-function getSourceLabelForDropdown(id: MarketSourceFilter): string {
+function getSourceLabelForDropdown(
+  id: MarketSourceFilter,
+  sourceTabs: Array<{ id: MarketSourceFilter; label: string }>
+): string {
   if (id === 'all') return '全部来源';
-  return SOURCE_TABS.find((t) => t.id === id)?.label ?? '全部来源';
+  return sourceTabs.find((t) => t.id === id)?.label ?? '全部来源';
 }
 
 function getSymbolAvatarStyle(hit: SearchSymbolHit): { bg: string; label: string } {
@@ -126,20 +199,18 @@ function getSymbolAvatarStyle(hit: SearchSymbolHit): { bg: string; label: string
 }
 
 function watchlistItemToSearchHit(item: WatchlistItem): SearchSymbolHit {
-  const full = toFullTvSymbol(item.symbol);
+  const full = toFullSymbol(item.symbol);
   const idx = full.indexOf(':');
   const exchange = idx !== -1 ? full.slice(0, idx) : 'BINANCE';
   const ticker = idx !== -1 ? full.slice(idx + 1) : full;
   const market: SearchSymbolHit['market'] =
-    item.marketKind === 'ctrader'
-      ? 'ctrader'
-      : item.marketKind === 'tradingview'
-        ? 'tradingview'
-        : item.marketKind === 'spot'
-          ? 'spot'
-          : ticker.includes('_PERP')
-            ? 'cm'
-            : 'um';
+    item.marketKind === 'spot'
+      ? 'spot'
+      : item.marketKind === 'futures'
+        ? ticker.includes('_PERP')
+          ? 'cm'
+          : 'um'
+        : item.marketKind;
 
   return {
     symbol: full,
@@ -154,26 +225,53 @@ function watchlistItemToSearchHit(item: WatchlistItem): SearchSymbolHit {
   };
 }
 
-function hitMatchesSource(hit: SearchSymbolHit, source: MarketSourceFilter): boolean {
+function hitMatchesSource(
+  hit: SearchSymbolHit,
+  source: MarketSourceFilter,
+  meta: ProvidersMetaPayload
+): boolean {
   if (source === 'all') return true;
-  if (source === 'ctrader') {
-    return hit.market === 'ctrader' || hit.exchange === 'ICMARKETS' || hit.prefix === 'ICMARKETS';
+  const src = source.toLowerCase();
+  const market = (hit.market || '').toLowerCase();
+  const hitSource = (hit.source || '').toLowerCase();
+  const ex = (hit.exchange || hit.prefix || '').toLowerCase();
+
+  if (src === 'futures') {
+    return market === 'um' || market === 'cm' || market === 'futures';
   }
-  if (source === 'tradingview') {
-    const ex = (hit.exchange || hit.prefix || '').toUpperCase();
-    return (
-      hit.market === 'tradingview' ||
-      hit.source === 'tradingview' ||
-      (Boolean(ex) && ex !== 'ICMARKETS' && ex !== 'CTRADER' && !ex.startsWith('BINANCE'))
-    );
+  if (src === 'spot') {
+    return market === 'spot';
   }
-  if (source === 'futures') {
-    return hit.market === 'um' || hit.market === 'cm';
+
+  const matchedTab = (meta.sourceTabs || []).find(
+    (t) => t.id.toLowerCase() === src || t.marketParam?.toLowerCase() === src
+  );
+  if (matchedTab) {
+    if (
+      market === matchedTab.id.toLowerCase() ||
+      (matchedTab.marketParam && market === matchedTab.marketParam.toLowerCase()) ||
+      hitSource === matchedTab.providerId.toLowerCase()
+    ) {
+      return true;
+    }
+    const provider = (meta.providers || []).find((p) => p.id === matchedTab.providerId);
+    if (provider) {
+      if (ex && (provider.exchanges || []).some((e) => e.toLowerCase() === ex)) {
+        return true;
+      }
+      if (provider.wrapperPrefix && ex && !ex.startsWith('binance')) {
+        const claimedByOther = (meta.providers || []).some(
+          (other) =>
+            other.id !== provider.id &&
+            (other.exchanges || []).some((e) => e.toLowerCase() === ex)
+        );
+        if (!claimedByOther) return true;
+      }
+    }
+    return false;
   }
-  if (source === 'spot') {
-    return hit.market === 'spot';
-  }
-  return true;
+
+  return market === src || hitSource === src;
 }
 
 function fuzzyMatchHit(hit: SearchSymbolHit, rawQuery: string): boolean {
@@ -198,9 +296,23 @@ export function SymbolSearchModal({
   onSelectSymbol,
 }: SymbolSearchModalProps) {
   const { items: watchlistItems, hasSymbol, getItem, toggleItem } = useWatchlist();
+  const [providersMeta, setProvidersMeta] = useState<ProvidersMetaPayload>(() =>
+    getLoadedProvidersMeta()
+  );
+  const sourceTabs = useMemo(() => getDynamicSourceTabs(providersMeta), [providersMeta]);
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<MarketSourceFilter>(initialSource);
   const [category, setCategory] = useState<ModalCategoryTab>(initialCategory);
+
+  useEffect(() => {
+    return subscribeProvidersMeta((next) => setProvidersMeta(next));
+  }, []);
+
+  useEffect(() => {
+    if (source !== 'all' && !sourceTabs.some((t) => t.id === source)) {
+      setSource('all');
+    }
+  }, [source, sourceTabs]);
   const [hits, setHits] = useState<SearchSymbolHit[]>([]);
   const [counts, setCounts] = useState<CategoryCountsMap>({});
   const [loading, setLoading] = useState(false);
@@ -220,8 +332,12 @@ export function SymbolSearchModal({
   // Sync open state & initial filters when opened (including type-to-search seeding)
   useEffect(() => {
     if (open && !prevOpenRef.current) {
-      const nextSource = initialSource || 'all';
-      const allowedCats = CATEGORY_TABS_BY_SOURCE[nextSource].map((c) => c.id);
+      void fetchMarketProviders();
+      const nextSource =
+        initialSource && (initialSource === 'all' || sourceTabs.some((t) => t.id === initialSource))
+          ? initialSource
+          : 'all';
+      const allowedCats = getDynamicCategoriesForSource(nextSource, providersMeta).map((c) => c.id);
       const nextCat: ModalCategoryTab =
         initialCategory && allowedCats.includes(initialCategory) ? initialCategory : 'all';
       setSource(nextSource);
@@ -341,17 +457,17 @@ export function SymbolSearchModal({
     if (category === 'favorites') {
       const favHits = watchlistItems
         .map(watchlistItemToSearchHit)
-        .filter((hit) => hitMatchesSource(hit, source) && fuzzyMatchHit(hit, query));
+        .filter((hit) => hitMatchesSource(hit, source, providersMeta) && fuzzyMatchHit(hit, query));
       if (favHits.length > 0) {
         outSections.push({ key: 'favorites', title: '收藏的代码', items: favHits });
       }
     } else {
       const showRecent = !query.trim() && category === 'all';
       const filteredRecent = showRecent
-        ? recentHits.filter((hit) => hitMatchesSource(hit, source))
+        ? recentHits.filter((hit) => hitMatchesSource(hit, source, providersMeta))
         : [];
       const recentSet = new Set(
-        filteredRecent.map((h) => toFullTvSymbol(toVelaTvSymbol(h.prefix || h.exchange, h.symbol)))
+        filteredRecent.map((h) => toFullSymbol(toVelaSymbol(h.prefix || h.exchange, h.symbol)))
       );
 
       if (filteredRecent.length > 0) {
@@ -361,7 +477,7 @@ export function SymbolSearchModal({
       const mainItems =
         recentSet.size > 0
           ? hits.filter(
-              (h) => !recentSet.has(toFullTvSymbol(toVelaTvSymbol(h.prefix || h.exchange, h.symbol)))
+              (h) => !recentSet.has(toFullSymbol(toVelaSymbol(h.prefix || h.exchange, h.symbol)))
             )
           : hits;
 
@@ -369,14 +485,14 @@ export function SymbolSearchModal({
         const catLabel =
           category === 'all'
             ? '全部'
-            : CATEGORY_TABS_BY_SOURCE[source]?.find((c) => c.id === category)?.label ?? '全部';
+            : getDynamicCategoriesForSource(source, providersMeta).find((c) => c.id === category)?.label ?? '全部';
         outSections.push({ key: 'main', title: catLabel, items: mainItems });
       }
     }
 
     const flat = outSections.flatMap((s) => s.items);
     return { sections: outSections, flatEntries: flat };
-  }, [category, watchlistItems, source, query, recentHits, hits]);
+  }, [category, watchlistItems, source, query, recentHits, hits, providersMeta]);
 
   useEffect(() => {
     if (highlighted >= flatEntries.length && flatEntries.length > 0) {
@@ -386,7 +502,7 @@ export function SymbolSearchModal({
 
   if (!open) return null;
 
-  const rawCategories = CATEGORY_TABS_BY_SOURCE[source] || CATEGORY_TABS_BY_SOURCE.all;
+  const rawCategories = getDynamicCategoriesForSource(source, providersMeta);
   // Filter to real categories with non-zero counts (once counts exist) so zero-count tabs never appear
   const visibleCategories = rawCategories.filter((cat) => {
     if (cat.id === 'all') return false;
@@ -398,7 +514,7 @@ export function SymbolSearchModal({
     setSource(nextSource);
     setSourceMenuOpen(false);
     if (category !== 'favorites' && category !== 'all') {
-      const allowed = CATEGORY_TABS_BY_SOURCE[nextSource].map((c) => c.id);
+      const allowed = getDynamicCategoriesForSource(nextSource, providersMeta).map((c) => c.id);
       if (!allowed.includes(category)) {
         setCategory('all');
       }
@@ -406,7 +522,7 @@ export function SymbolSearchModal({
   };
 
   const handleSelectHit = (hit: SearchSymbolHit) => {
-    const velaSym = toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol);
+    const velaSym = toVelaSymbol(hit.prefix || hit.exchange, hit.symbol);
     if (!pickOverride) {
       setRecentHits(recordRecentSymbol(hit));
     }
@@ -567,13 +683,13 @@ export function SymbolSearchModal({
               aria-expanded={sourceMenuOpen}
               onClick={() => setSourceMenuOpen((v) => !v)}
             >
-              <span>{getSourceLabelForDropdown(source)}</span>
+              <span>{getSourceLabelForDropdown(source, sourceTabs)}</span>
               <ChevronDown size={14} strokeWidth={1.8} />
             </button>
 
             {sourceMenuOpen && (
               <div className="tvs-source-menu" role="listbox" aria-label="选择数据源">
-                {SOURCE_TABS.map((tab) => {
+                {sourceTabs.map((tab) => {
                   const label = tab.id === 'all' ? '全部来源' : tab.label;
                   const active = source === tab.id;
                   return (
@@ -641,16 +757,16 @@ export function SymbolSearchModal({
                 <div className="tvs-section-title">{section.title}</div>
                 {section.items.map((hit) => {
                   const idx = runningIdx++;
-                  const velaSym = toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol);
+                  const velaSym = toVelaSymbol(hit.prefix || hit.exchange, hit.symbol);
                   const existingItem = getItem(velaSym);
                   const inWatch = hasSymbol(velaSym);
                   const inTargetGroup = targetGroupId
                     ? (existingItem?.groupId ?? null) === targetGroupId
                     : inWatch;
-                  const srcMeta = getSourceMeta(hit);
+                  const srcMeta = getSourceMeta(hit, providersMeta);
                   const avatar = getSymbolAvatarStyle(hit);
                   const tickerDisplay = (hit.ticker || hit.symbol).toUpperCase();
-                  const isActiveChart = activeSymbol ? sameTvSymbol(velaSym, activeSymbol) : false;
+                  const isActiveChart = activeSymbol ? sameSymbol(velaSym, activeSymbol) : false;
                   const isHighlighted = idx === highlighted;
 
                   return (
@@ -697,6 +813,7 @@ export function SymbolSearchModal({
                         <span className="tvs-meta-src">{srcMeta.label}</span>
                         <span
                           className={`tvs-src-logo ${srcMeta.tone}`}
+                          style={srcMeta.badgeColor ? { backgroundColor: srcMeta.badgeColor } : undefined}
                           aria-hidden="true"
                         >
                           {srcMeta.short}

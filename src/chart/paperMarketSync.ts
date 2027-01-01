@@ -6,7 +6,7 @@ import {
 import {
   fetchCatchupBars,
   subscribeLiveCandles,
-} from './tradingViewProvider';
+} from './marketProvider';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;

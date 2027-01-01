@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { toFullTvSymbol, toVelaTvSymbol } from './tradingViewProvider';
+import {
+  getLoadedProvidersMeta,
+  toFullSymbol,
+  toVelaSymbol,
+  type ProvidersMetaPayload,
+  type PublicProviderMeta,
+  type PublicSourceTabMeta,
+} from './marketProvider';
 import { notifySyncedStorageChange } from './cloudSync';
 
-export type MarketSourceFilter = 'all' | 'futures' | 'spot' | 'ctrader' | 'tradingview';
+export type MarketSourceFilter = string;
 export type MarketCategory =
   | 'crypto'
   | 'stock'
@@ -26,7 +33,7 @@ export interface WatchlistItem {
   symbol: string;
   display: string;
   venue: string;
-  marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview';
+  marketKind: string;
   category: MarketCategory;
   categoryLabel: string;
   groupId?: string | null;
@@ -45,7 +52,7 @@ export interface SearchSymbolHit {
   exchange: string;
   prefix?: string;
   source?: string;
-  market?: 'um' | 'cm' | 'spot' | 'ctrader' | 'tradingview';
+  market?: string;
   category?: MarketCategory;
   categoryLabel?: string;
   brokerAssetClass?: string | null;
@@ -53,63 +60,75 @@ export interface SearchSymbolHit {
   description: string;
 }
 
-export const SOURCE_TABS: Array<{ id: MarketSourceFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'futures', label: 'Binance 合约' },
-  { id: 'spot', label: 'Binance 现货' },
-  { id: 'ctrader', label: 'IC Markets' },
-  { id: 'tradingview', label: 'TradingView' },
+const ALL_CATEGORY_ORDER: MarketCategory[] = [
+  'crypto',
+  'stock',
+  'tradfi',
+  'index',
+  'forex',
+  'metal',
+  'commodity',
 ];
 
-export const CATEGORY_TABS_BY_SOURCE: Record<
-  MarketSourceFilter,
-  Array<{ id: MarketCategoryFilter; label: string }>
-> = {
-  all: [
+const DEFAULT_BINANCE_PREFIXES = new Set(['BINANCE', 'BINANCE_SPOT', 'BINANCE_FUTURES']);
+
+export function getDynamicSourceTabs(
+  meta: ProvidersMetaPayload = getLoadedProvidersMeta()
+): Array<{ id: MarketSourceFilter; label: string }> {
+  const out: Array<{ id: MarketSourceFilter; label: string }> = [{ id: 'all', label: '全部' }];
+  const seen = new Set<string>(['all']);
+  for (const tab of meta.sourceTabs || []) {
+    if (tab.configured === false) continue;
+    if (!tab.id || seen.has(tab.id)) continue;
+    seen.add(tab.id);
+    out.push({ id: tab.id, label: tab.label || tab.id });
+  }
+  return out;
+}
+
+export function getDynamicCategoriesForSource(
+  source: MarketSourceFilter,
+  meta: ProvidersMetaPayload = getLoadedProvidersMeta()
+): Array<{ id: MarketCategoryFilter; label: string }> {
+  const configuredTabs = (meta.sourceTabs || []).filter((t) => t.configured !== false);
+  if (source !== 'all') {
+    const matched = configuredTabs.find((t) => t.id === source || t.marketParam === source);
+    if (matched && Array.isArray(matched.categories) && matched.categories.length > 0) {
+      return matched.categories.map((c) => ({
+        id: c.id as MarketCategoryFilter,
+        label: c.label,
+      }));
+    }
+  }
+
+  const labelMap = new Map<string, string>();
+  for (const tab of configuredTabs) {
+    for (const c of tab.categories || []) {
+      if (c.id && c.id !== 'all' && !labelMap.has(c.id)) {
+        labelMap.set(c.id, c.label || CATEGORY_LABELS[c.id as MarketCategory] || c.id);
+      }
+    }
+  }
+
+  const merged: Array<{ id: MarketCategoryFilter; label: string }> = [
     { id: 'all', label: '全部分类' },
-    { id: 'crypto', label: '加密货币' },
-    { id: 'stock', label: '股票/股票代币' },
-    { id: 'tradfi', label: 'ETF/传统金融' },
-    { id: 'index', label: '股指' },
-    { id: 'forex', label: '外汇' },
-    { id: 'metal', label: '贵金属' },
-    { id: 'commodity', label: '原油/大宗' },
-  ],
-  futures: [
-    { id: 'all', label: '全部分类' },
-    { id: 'crypto', label: '加密货币' },
-    { id: 'stock', label: '美股/股票合约' },
-    { id: 'tradfi', label: 'ETF/传统金融' },
-    { id: 'metal', label: '贵金属' },
-    { id: 'commodity', label: '原油/大宗' },
-  ],
-  spot: [
-    { id: 'all', label: '全部分类' },
-    { id: 'crypto', label: '加密货币' },
-    { id: 'stock', label: '股票代币' },
-    { id: 'tradfi', label: 'ETF/法币' },
-    { id: 'metal', label: '贵金属/RWA' },
-  ],
-  ctrader: [
-    { id: 'all', label: '全部分类' },
-    { id: 'index', label: '股指' },
-    { id: 'forex', label: '外汇' },
-    { id: 'metal', label: '贵金属' },
-    { id: 'commodity', label: '原油/大宗' },
-    { id: 'crypto', label: '加密货币' },
-    { id: 'stock', label: '股票' },
-  ],
-  tradingview: [
-    { id: 'all', label: '全部分类' },
-    { id: 'index', label: '股指' },
-    { id: 'tradfi', label: 'ETF/债券/宏观' },
-    { id: 'stock', label: '股票' },
-    { id: 'forex', label: '外汇' },
-    { id: 'metal', label: '贵金属' },
-    { id: 'commodity', label: '原油/大宗' },
-    { id: 'crypto', label: '加密货币/市值' },
-  ],
-};
+  ];
+  for (const cat of ALL_CATEGORY_ORDER) {
+    if (labelMap.has(cat)) {
+      merged.push({ id: cat, label: labelMap.get(cat)! });
+      labelMap.delete(cat);
+    }
+  }
+  for (const [cat, label] of labelMap.entries()) {
+    merged.push({ id: cat as MarketCategoryFilter, label });
+  }
+  if (merged.length === 1) {
+    for (const cat of ALL_CATEGORY_ORDER) {
+      merged.push({ id: cat, label: CATEGORY_LABELS[cat] });
+    }
+  }
+  return merged;
+}
 
 export const DEFAULT_WATCHLIST: WatchlistItem[] = [];
 
@@ -134,109 +153,175 @@ const CATEGORY_LABELS: Record<MarketCategory, string> = {
   commodity: '原油/大宗',
 };
 
+function findProviderForPrefix(
+  prefix: string,
+  meta: ProvidersMetaPayload,
+  tickerHint = ''
+): { provider: PublicProviderMeta; tab: PublicSourceTabMeta | null } | null {
+  const lower = prefix.toLowerCase();
+  if (!lower) return null;
+  const upperTicker = tickerHint.toUpperCase();
+  const isPerp = upperTicker.endsWith('.P') || upperTicker.endsWith('.PERP') || upperTicker.includes('_PERP');
+  for (const provider of meta.providers || []) {
+    if ((provider.exchanges || []).some((e) => e.toLowerCase() === lower)) {
+      const tabs = provider.sourceTabs || [];
+      let picked: PublicSourceTabMeta | null = tabs[0] ?? null;
+      if (tabs.length > 1) {
+        const wantTone = isPerp ? 'futures' : 'spot';
+        picked = tabs.find((t) => t.tone === wantTone) ?? picked;
+      }
+      return { provider, tab: picked };
+    }
+  }
+  return null;
+}
+
+function findProviderForHit(
+  hit: SearchSymbolHit,
+  canonical: string,
+  meta: ProvidersMetaPayload
+): { provider: PublicProviderMeta; tab: PublicSourceTabMeta | null } | null {
+  const ex = (hit.exchange || hit.prefix || (canonical.includes(':') ? canonical.split(':', 2)[0] : '')).toLowerCase();
+  const market = (hit.market || '').toLowerCase();
+  const source = (hit.source || '').toLowerCase();
+
+  for (const provider of meta.providers || []) {
+    if (source && provider.id.toLowerCase() === source) {
+      const tab =
+        provider.sourceTabs?.find(
+          (t) =>
+            (market && (t.id.toLowerCase() === market || t.marketParam?.toLowerCase() === market))
+        ) ??
+        provider.sourceTabs?.[0] ??
+        null;
+      return { provider, tab };
+    }
+  }
+  for (const provider of meta.providers || []) {
+    if (market) {
+      const tab = provider.sourceTabs?.find(
+        (t) => t.id.toLowerCase() === market || t.marketParam?.toLowerCase() === market
+      );
+      if (tab) return { provider, tab };
+    }
+  }
+  if (ex) {
+    const byEx = findProviderForPrefix(ex, meta);
+    if (byEx) return byEx;
+  }
+  for (const provider of meta.providers || []) {
+    if (provider.wrapperPrefix && canonical.toUpperCase().startsWith(provider.wrapperPrefix.toUpperCase())) {
+      return { provider, tab: provider.sourceTabs?.[0] ?? null };
+    }
+  }
+  return null;
+}
+
 function inferCategoryFromMeta(
   ticker: string,
-  marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview',
+  marketKind: string,
   type?: string
 ): { category: MarketCategory; categoryLabel: string } {
   const s = ticker.toUpperCase();
   const t = (type || '').toLowerCase();
+  const isBinanceKind = marketKind === 'futures' || marketKind === 'spot';
 
-  if (marketKind === 'tradingview') {
-    if (t === 'index' || t === 'economic' || /SPX|NDX|IXIC|DJI|RUT|VIX|DXY|HSI|HSTECH|NI225|DAX|UKX|PX1|KOSPI|ES1!|NQ1!|YM1!|000001|399001|000300/.test(s)) {
-      return { category: 'index', categoryLabel: '股指' };
+  if (isBinanceKind) {
+    if (t === 'stock') {
+      return {
+        category: 'stock',
+        categoryLabel: marketKind === 'spot' ? '股票代币' : '美股/股票合约',
+      };
     }
-    if (t === 'bond' || t === 'fund' || t === 'etf' || /US10Y|US02Y|US30Y|SPY|QQQ/.test(s)) {
-      return { category: 'tradfi', categoryLabel: 'ETF/传统金融' };
+    if (t === 'etf' || t === 'forex') {
+      return {
+        category: 'tradfi',
+        categoryLabel: marketKind === 'spot' ? 'ETF/法币' : 'ETF/传统金融',
+      };
     }
-    if (t === 'forex') return { category: 'forex', categoryLabel: '外汇' };
-    if (/GOLD|SILVER|XAU|XAG|XPT|XPD/.test(s)) return { category: 'metal', categoryLabel: '贵金属' };
-    if (t === 'commodity' || /OIL|NGAS|WTI|BRENT|COPPER/.test(s)) return { category: 'commodity', categoryLabel: '原油/大宗' };
-    if (t === 'stock' || t === 'dr') return { category: 'stock', categoryLabel: '股票' };
-    if (t === 'crypto' || /TOTAL|BTC|ETH/.test(s)) return { category: 'crypto', categoryLabel: '加密货币' };
-    return { category: 'index', categoryLabel: '股指' };
-  }
-
-  if (marketKind === 'ctrader') {
-    if (t === 'index' || /USTEC|NAS100|US100|US30|US500|SPX|GER40|DE40|TECDE|MIDDE|UK100|JP225|CHINAH|NETH25|SWI20|CA60/.test(s)) {
-      return { category: 'index', categoryLabel: '股指' };
+    if (/^(XAU|XAG|XPT|XPD|PAXG|XAUT)/.test(s)) {
+      return {
+        category: 'metal',
+        categoryLabel: marketKind === 'spot' ? '贵金属/RWA' : '贵金属',
+      };
     }
-    if (/XAU|XAG|XPT|XPD|GOLD|SILVER/.test(s)) {
-      return { category: 'metal', categoryLabel: '贵金属' };
-    }
-    if (t === 'commodity' || /XTI|XBR|XNG|USOIL|UKOIL|OIL|NGAS|COPPER/.test(s)) {
+    if (t === 'commodity' || /^(CL|BZ|NATGAS|COPPER)(USDT|USDC)?(\.P)?$/.test(s)) {
       return { category: 'commodity', categoryLabel: '原油/大宗' };
     }
-    if (t === 'stock') {
-      return { category: 'stock', categoryLabel: '股票' };
-    }
-    if (t === 'crypto' || /BTC|ETH|SOL|XRP|BNB|ADA|DOGE|LTC|BCH|AAVE/.test(s)) {
-      return { category: 'crypto', categoryLabel: '加密货币' };
-    }
-    return { category: 'forex', categoryLabel: '外汇' };
+    return { category: 'crypto', categoryLabel: '加密货币' };
   }
 
-  if (t === 'stock') {
-    return {
-      category: 'stock',
-      categoryLabel: marketKind === 'spot' ? '股票代币' : '美股/股票合约',
-    };
+  if (
+    t === 'index' ||
+    t === 'economic' ||
+    /USTEC|NAS100|US100|US30|US500|SPX|NDX|IXIC|DJI|RUT|VIX|DXY|GER40|DE40|TECDE|MIDDE|UK100|UKX|JP225|NI225|DAX|PX1|HSI|HSTECH|KOSPI|CHINAH|NETH25|SWI20|CA60|ES1!|NQ1!|YM1!|000001|399001|000300/.test(s)
+  ) {
+    return { category: 'index', categoryLabel: '股指' };
   }
-  if (t === 'etf' || t === 'forex') {
-    return {
-      category: 'tradfi',
-      categoryLabel: marketKind === 'spot' ? 'ETF/法币' : 'ETF/传统金融',
-    };
+  if (/XAU|XAG|XPT|XPD|GOLD|SILVER/.test(s)) {
+    return { category: 'metal', categoryLabel: '贵金属' };
   }
-  if (/^(XAU|XAG|XPT|XPD|PAXG|XAUT)/.test(s)) {
-    return {
-      category: 'metal',
-      categoryLabel: marketKind === 'spot' ? '贵金属/RWA' : '贵金属',
-    };
-  }
-  if (t === 'commodity' || /^(CL|BZ|NATGAS|COPPER)(USDT|USDC)?(\.P)?$/.test(s)) {
+  if (t === 'commodity' || /XTI|XBR|XNG|USOIL|UKOIL|OIL|NGAS|WTI|BRENT|COPPER/.test(s)) {
     return { category: 'commodity', categoryLabel: '原油/大宗' };
   }
-  return { category: 'crypto', categoryLabel: '加密货币' };
+  if (t === 'bond' || t === 'fund' || t === 'etf' || /US10Y|US02Y|US30Y|SPY|QQQ/.test(s)) {
+    return { category: 'tradfi', categoryLabel: 'ETF/传统金融' };
+  }
+  if (t === 'stock' || t === 'dr') {
+    return { category: 'stock', categoryLabel: '股票' };
+  }
+  if (t === 'forex' || /^[A-Z]{6}$/.test(s)) {
+    return { category: 'forex', categoryLabel: '外汇' };
+  }
+  if (t === 'crypto' || t === 'futures' || /(USDT|USDC|USD\.P|\.P)$/.test(s) || /BTC|ETH|SOL|XRP|BNB|ADA|DOGE|LTC|BCH|AAVE|TOTAL/.test(s)) {
+    return { category: 'crypto', categoryLabel: '加密货币' };
+  }
+  return { category: 'index', categoryLabel: '股指' };
 }
 
 export function symbolStringToWatchlistItem(rawSymbol: string): WatchlistItem {
-  const fullSym = toFullTvSymbol(rawSymbol);
+  const fullSym = toFullSymbol(rawSymbol);
   const colonIdx = fullSym.indexOf(':');
   const prefix = colonIdx !== -1 ? fullSym.slice(0, colonIdx) : 'BINANCE';
   const ticker = colonIdx !== -1 ? fullSym.slice(colonIdx + 1) : fullSym;
 
-  const isCtrader = prefix === 'ICMARKETS' || prefix === 'CTRADER';
-  const isBinance =
-    prefix === 'BINANCE' || prefix === 'BINANCE_SPOT' || prefix === 'BINANCE_FUTURES';
-  const isTv = !isCtrader && !isBinance;
-  const isCm = !isCtrader && !isTv && (ticker.includes('_PERP') || /USD_\d{6}$/.test(ticker));
-  const isUm = !isCtrader && !isTv && !isCm && (ticker.endsWith('.P') || ticker.endsWith('.PERP') || prefix === 'BINANCE_FUTURES');
-  const marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview' = isCtrader
-    ? 'ctrader'
-    : isTv
-      ? 'tradingview'
-      : isUm || isCm
-        ? 'futures'
-        : 'spot';
+  const isBinance = DEFAULT_BINANCE_PREFIXES.has(prefix);
+  if (isBinance) {
+    const isCm = ticker.includes('_PERP') || /USD_\d{6}$/.test(ticker);
+    const isUm = !isCm && (ticker.endsWith('.P') || ticker.endsWith('.PERP') || prefix === 'BINANCE_FUTURES');
+    const marketKind = isUm || isCm ? 'futures' : 'spot';
+    const venue = isCm ? '合约 · 币本位' : isUm ? '合约 · USD-M' : '现货 · Spot';
+    const canonical = toVelaSymbol(prefix, ticker);
+    const existing = DEFAULT_WATCHLIST.find((d) => d.symbol === canonical);
+    if (existing) return { ...existing };
+    const cls = inferCategoryFromMeta(ticker, marketKind);
+    return {
+      symbol: canonical,
+      display: ticker,
+      venue,
+      marketKind,
+      category: cls.category,
+      categoryLabel: cls.categoryLabel,
+    };
+  }
 
-  const venue = isCtrader
-    ? 'IC Markets · cTrader'
-    : isTv
-      ? `${prefix || 'TV'} · TradingView`
-      : isCm
-        ? '合约 · 币本位'
-        : isUm
-          ? '合约 · USD-M'
-          : '现货 · Spot';
+  const meta = getLoadedProvidersMeta();
+  const matched = findProviderForPrefix(prefix, meta, ticker);
+  const providerName = matched?.provider.name || prefix;
+  const marketKind = matched?.tab?.id || matched?.provider.id || prefix.toLowerCase();
+  const isSingleExchange = matched && matched.provider.exchanges.length <= 2;
+  const venue = matched
+    ? isSingleExchange
+      ? matched.tab?.label || providerName
+      : `${prefix} · ${providerName}`
+    : prefix || 'EXTERNAL';
 
-  const canonical = isCtrader ? `ICMARKETS:${ticker}` : isTv ? fullSym : toVelaTvSymbol(prefix, ticker);
-  const existing = DEFAULT_WATCHLIST.find((d) => d.symbol === canonical);
+  const existing = DEFAULT_WATCHLIST.find((d) => d.symbol === fullSym);
   if (existing) return { ...existing };
 
   const cls = inferCategoryFromMeta(ticker, marketKind);
   return {
-    symbol: canonical,
+    symbol: fullSym,
     display: ticker,
     venue,
     marketKind,
@@ -246,41 +331,41 @@ export function symbolStringToWatchlistItem(rawSymbol: string): WatchlistItem {
 }
 
 export function searchHitToWatchlistItem(hit: SearchSymbolHit): WatchlistItem {
-  const canonical = toFullTvSymbol(toVelaTvSymbol(hit.prefix || hit.exchange, hit.symbol));
+  const canonical = toFullSymbol(toVelaSymbol(hit.prefix || hit.exchange, hit.symbol));
   const colonIdx = canonical.indexOf(':');
+  const prefix = colonIdx !== -1 ? canonical.slice(0, colonIdx) : '';
   const display = hit.ticker || (colonIdx !== -1 ? canonical.slice(colonIdx + 1) : canonical);
 
-  const isCtrader =
-    hit.market === 'ctrader' ||
-    hit.exchange === 'ICMARKETS' ||
-    canonical.startsWith('ICMARKETS:') ||
-    canonical.startsWith('CTRADER:');
-  const isTv =
-    !isCtrader &&
-    (hit.market === 'tradingview' ||
-      hit.source === 'tradingview' ||
-      (canonical.includes(':') &&
-        !canonical.startsWith('BINANCE:') &&
-        !canonical.startsWith('BINANCE_SPOT:') &&
-        !canonical.startsWith('BINANCE_FUTURES:')));
+  const isBinance =
+    DEFAULT_BINANCE_PREFIXES.has(prefix) &&
+    (!hit.market || hit.market === 'um' || hit.market === 'cm' || hit.market === 'spot' || hit.market === 'futures');
 
-  const marketKind: 'futures' | 'spot' | 'ctrader' | 'tradingview' = isCtrader
-    ? 'ctrader'
-    : isTv
-      ? 'tradingview'
-      : hit.market === 'um' || hit.market === 'cm' || display.endsWith('.P') || display.includes('_PERP')
+  let marketKind: string;
+  let venue: string;
+
+  if (isBinance) {
+    marketKind =
+      hit.market === 'um' || hit.market === 'cm' || hit.market === 'futures' || display.endsWith('.P') || display.includes('_PERP')
         ? 'futures'
         : 'spot';
-
-  const venue = isCtrader
-    ? 'IC Markets · cTrader'
-    : isTv
-      ? `${hit.exchange || canonical.split(':', 2)[0] || 'TV'} · TradingView`
-      : hit.market === 'cm' || display.includes('_PERP')
+    venue =
+      hit.market === 'cm' || display.includes('_PERP')
         ? '合约 · 币本位'
         : marketKind === 'futures'
           ? '合约 · USD-M'
           : '现货 · Spot';
+  } else {
+    const meta = getLoadedProvidersMeta();
+    const matched = findProviderForHit(hit, canonical, meta);
+    const providerName = matched?.provider.name || hit.exchange || prefix || 'EXTERNAL';
+    marketKind = matched?.tab?.id || hit.market || matched?.provider.id || hit.source || 'external';
+    const isSingleExchange = matched && matched.provider.exchanges.length <= 2;
+    venue = matched
+      ? isSingleExchange
+        ? matched.tab?.label || providerName
+        : `${hit.exchange || prefix || providerName} · ${providerName}`
+      : hit.exchange || prefix || 'EXTERNAL';
+  }
 
   const inferred = inferCategoryFromMeta(display, marketKind, hit.type);
   const category = hit.category || inferred.category;
@@ -299,7 +384,7 @@ export function searchHitToWatchlistItem(hit: SearchSymbolHit): WatchlistItem {
 function normalizeStoredItem(raw: unknown, validGroupIds?: Set<string>): WatchlistItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const sym = typeof obj.symbol === 'string' ? toFullTvSymbol(obj.symbol) : '';
+  const sym = typeof obj.symbol === 'string' ? toFullSymbol(obj.symbol) : '';
   if (!sym) return null;
 
   const base = symbolStringToWatchlistItem(sym);
@@ -314,11 +399,8 @@ function normalizeStoredItem(raw: unknown, validGroupIds?: Set<string>): Watchli
     display: typeof obj.display === 'string' && obj.display ? obj.display : base.display,
     venue: typeof obj.venue === 'string' && obj.venue ? obj.venue : base.venue,
     marketKind:
-      obj.marketKind === 'futures' ||
-      obj.marketKind === 'spot' ||
-      obj.marketKind === 'ctrader' ||
-      obj.marketKind === 'tradingview'
-        ? obj.marketKind
+      typeof obj.marketKind === 'string' && obj.marketKind.trim()
+        ? obj.marketKind.trim()
         : base.marketKind,
     category,
     categoryLabel:
@@ -560,11 +642,11 @@ export function setAllWatchlistGroupsCollapsed(collapsed: boolean): void {
 }
 
 export function toggleWatchlistItemFlag(symbol: string): void {
-  const key = toFullTvSymbol(symbol);
+  const key = toFullSymbol(symbol);
   const cur = getSnapshot();
   let changed = false;
   const nextItems = cur.items.map((item) => {
-    if (toFullTvSymbol(item.symbol) !== key) return item;
+    if (toFullSymbol(item.symbol) !== key) return item;
     changed = true;
     return { ...item, flagged: !item.flagged };
   });
@@ -593,16 +675,16 @@ export function moveWatchlistItem(
     | { kind: 'group'; groupId: string | null },
   visibleOrder?: string[]
 ): void {
-  const srcKey = toFullTvSymbol(sourceSymbol);
+  const srcKey = toFullSymbol(sourceSymbol);
   const cur = getSnapshot();
 
   let workingItems = cur.items;
   if (visibleOrder && visibleOrder.length > 0) {
     const rank = new Map<string, number>();
-    visibleOrder.forEach((s, idx) => rank.set(toFullTvSymbol(s), idx));
+    visibleOrder.forEach((s, idx) => rank.set(toFullSymbol(s), idx));
     workingItems = [...cur.items].sort((a, b) => {
-      const ra = rank.get(toFullTvSymbol(a.symbol));
-      const rb = rank.get(toFullTvSymbol(b.symbol));
+      const ra = rank.get(toFullSymbol(a.symbol));
+      const rb = rank.get(toFullSymbol(b.symbol));
       if (ra !== undefined && rb !== undefined) return ra - rb;
       if (ra !== undefined) return -1;
       if (rb !== undefined) return 1;
@@ -610,15 +692,15 @@ export function moveWatchlistItem(
     });
   }
 
-  const srcIdx = workingItems.findIndex((x) => toFullTvSymbol(x.symbol) === srcKey);
+  const srcIdx = workingItems.findIndex((x) => toFullSymbol(x.symbol) === srcKey);
   if (srcIdx === -1) return;
   const srcItem = workingItems[srcIdx];
   const rest = workingItems.filter((_, i) => i !== srcIdx);
 
   if (target.kind === 'item') {
-    const tgtKey = toFullTvSymbol(target.targetSymbol);
+    const tgtKey = toFullSymbol(target.targetSymbol);
     if (tgtKey === srcKey) return;
-    const tgtIdx = rest.findIndex((x) => toFullTvSymbol(x.symbol) === tgtKey);
+    const tgtIdx = rest.findIndex((x) => toFullSymbol(x.symbol) === tgtKey);
     if (tgtIdx === -1) return;
     const nextGroupId = rest[tgtIdx].groupId ?? null;
     const insertIdx = target.position === 'before' ? tgtIdx : tgtIdx + 1;
@@ -711,13 +793,13 @@ export function moveWatchlistGroup(
 }
 
 export function setWatchlistItemGroup(symbol: string, groupId: string | null): void {
-  const key = toFullTvSymbol(symbol);
+  const key = toFullSymbol(symbol);
   const cur = getSnapshot();
   const validGroup =
     groupId && cur.groups.some((g) => g.id === groupId) ? groupId : null;
   let changed = false;
   const nextItems = cur.items.map((item) => {
-    if (toFullTvSymbol(item.symbol) !== key) return item;
+    if (toFullSymbol(item.symbol) !== key) return item;
     if ((item.groupId ?? null) === validGroup) return item;
     changed = true;
     return { ...item, groupId: validGroup };
@@ -727,11 +809,11 @@ export function setWatchlistItemGroup(symbol: string, groupId: string | null): v
 }
 
 export function addWatchlistItem(item: WatchlistItem, groupId?: string | null): void {
-  const key = toFullTvSymbol(item.symbol);
+  const key = toFullSymbol(item.symbol);
   const cur = getSnapshot();
   const validGroup =
     groupId && cur.groups.some((g) => g.id === groupId) ? groupId : null;
-  const existing = cur.items.find((x) => toFullTvSymbol(x.symbol) === key);
+  const existing = cur.items.find((x) => toFullSymbol(x.symbol) === key);
   if (existing) {
     if (groupId !== undefined && (existing.groupId ?? null) !== validGroup) {
       setWatchlistItemGroup(key, validGroup);
@@ -745,19 +827,19 @@ export function addWatchlistItem(item: WatchlistItem, groupId?: string | null): 
 }
 
 export function removeWatchlistItem(symbol: string): void {
-  const key = toFullTvSymbol(symbol);
+  const key = toFullSymbol(symbol);
   const cur = getSnapshot();
-  const nextItems = cur.items.filter((x) => toFullTvSymbol(x.symbol) !== key);
+  const nextItems = cur.items.filter((x) => toFullSymbol(x.symbol) !== key);
   if (nextItems.length === cur.items.length) return;
   commitWatchlist({ items: nextItems, groups: cur.groups });
 }
 
 export function toggleWatchlistItem(item: WatchlistItem, groupId?: string | null): boolean {
-  const key = toFullTvSymbol(item.symbol);
+  const key = toFullSymbol(item.symbol);
   const cur = getSnapshot();
   const validGroup =
     groupId && cur.groups.some((g) => g.id === groupId) ? groupId : null;
-  const existing = cur.items.find((x) => toFullTvSymbol(x.symbol) === key);
+  const existing = cur.items.find((x) => toFullSymbol(x.symbol) === key);
 
   if (validGroup) {
     if (!existing) {
@@ -777,7 +859,7 @@ export function toggleWatchlistItem(item: WatchlistItem, groupId?: string | null
 
   if (existing) {
     commitWatchlist({
-      items: cur.items.filter((x) => toFullTvSymbol(x.symbol) !== key),
+      items: cur.items.filter((x) => toFullSymbol(x.symbol) !== key),
       groups: cur.groups,
     });
     return false;
@@ -808,16 +890,16 @@ export function useWatchlist() {
 
   const hasSymbol = useCallback(
     (symbol: string) => {
-      const key = toFullTvSymbol(symbol);
-      return state.items.some((x) => toFullTvSymbol(x.symbol) === key);
+      const key = toFullSymbol(symbol);
+      return state.items.some((x) => toFullSymbol(x.symbol) === key);
     },
     [state.items]
   );
 
   const getItem = useCallback(
     (symbol: string) => {
-      const key = toFullTvSymbol(symbol);
-      return state.items.find((x) => toFullTvSymbol(x.symbol) === key);
+      const key = toFullSymbol(symbol);
+      return state.items.find((x) => toFullSymbol(x.symbol) === key);
     },
     [state.items]
   );

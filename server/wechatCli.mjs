@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadEnvFile } from './ctrader.mjs';
+import { loadEnvFile } from './env.mjs';
+import { initProviderRegistry } from './providers/registry.mjs';
 import {
   fetchWechatFollowers,
   formatBeijingTime,
@@ -101,6 +102,11 @@ async function main() {
   }
 
   if (cmd === 'test') {
+    await initProviderRegistry({
+      rootDir: ROOT_DIR,
+      serverDir: __dirname,
+      cacheRoot: path.join(__dirname, '.cache'),
+    });
     const res = await sendTestWechatAlert({ openId: arg1 });
     console.log('=== 测试告警发送结果 ===');
     console.log(JSON.stringify(res, null, 2));
@@ -109,6 +115,11 @@ async function main() {
   }
 
   if (cmd === 'daily') {
+    await initProviderRegistry({
+      rootDir: ROOT_DIR,
+      serverDir: __dirname,
+      cacheRoot: path.join(__dirname, '.cache'),
+    });
     const res = await sendDailyHealthCheck({ openId: arg1 });
     console.log('=== 每日监控自检发送结果 ===');
     console.log(JSON.stringify(res, null, 2));

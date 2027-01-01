@@ -1,9 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeUid, findUsernameByUid, getDataDir } from './auth.mjs';
-import { isBinanceSymbol, watchBinanceQuotes } from './binance.mjs';
-import { getCtraderStatus, watchCtraderQuotes } from './ctrader.mjs';
-import { isTradingViewSymbol, watchTradingViewQuotes } from './tradingview.mjs';
+import { providerRegistry } from './providers/registry.mjs';
 import {
   applyServerAlertTriggerToSync,
   listSyncedUserIds,
@@ -34,9 +32,7 @@ export const CONDITION_LABELS = {
 };
 
 function normalizeSymbol(symbol) {
-  const s = String(symbol || '').trim().toUpperCase();
-  if (!s) return '';
-  return s.startsWith('TV:') ? s.slice(3) : s;
+  return providerRegistry.normalizeSymbol(symbol);
 }
 
 function displayFromSymbol(fullSym) {
@@ -307,16 +303,17 @@ let runtimeState = {
   lastDailyCheckDate: '',
 };
 
-let binWatcher = null;
-let binWatchedKey = '';
-let binLastError = null;
-let ctWatcher = null;
-let ctWatchedKey = '';
-let ctNeedsRetry = false;
-let ctLastError = null;
-let tvWatcher = null;
-let tvWatchedKey = '';
-let tvNeedsRetry = false;
+/** @type {Map<string, { watcher: any, watchedKey: string, needsRetry: boolean, lastError: string | null }>} */
+const providerStreams = new Map();
+
+function getOrCreateStreamState(providerId) {
+  let st = providerStreams.get(providerId);
+  if (!st) {
+    st = { watcher: null, watchedKey: '', needsRetry: false, lastError: null };
+    providerStreams.set(providerId, st);
+  }
+  return st;
+}
 
 function loadRuntimeState() {
   const parsed = readJsonSafe(getRuntimeFilePath());
@@ -399,69 +396,63 @@ function extractQuotePrice(quote) {
 async function applySubscriptionReconcile() {
   if (!running) return;
   const allSyms = collectActiveWatchSymbols();
-  const tvSyms = allSyms.filter((s) => isTradingViewSymbol(s));
-  const binSyms = allSyms.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
-  const ctConfigured = getCtraderStatus().configured;
-  const ctSyms = ctConfigured
-    ? allSyms.filter((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s))
-    : [];
 
-  const nextBinKey = binSyms.join(',');
-  const nextCtKey = ctSyms.join(',');
-  const nextTvKey = tvSyms.join(',');
-
-  if (nextBinKey !== binWatchedKey) {
-    if (binWatcher) {
-      try {
-        await binWatcher.stop();
-      } catch {
-        // ignore stop errors
-      }
-      binWatcher = null;
-      binWatchedKey = '';
+  /** @type {Map<string, { provider: any, syms: string[] }>} */
+  const buckets = new Map();
+  for (const sym of allSyms) {
+    const provider = await providerRegistry.resolveProviderAsync(sym);
+    if (!provider || !providerRegistry.isProviderConfigured(provider)) continue;
+    let bucket = buckets.get(provider.id);
+    if (!bucket) {
+      bucket = { provider, syms: [] };
+      buckets.set(provider.id, bucket);
     }
-    if (binSyms.length > 0 && running) {
-      try {
-        binLastError = null;
-        const handle = await watchBinanceQuotes(binSyms, {
-          onData: (sym, quote) => {
-            const price = extractQuotePrice(quote);
-            if (price !== undefined) {
-              evaluatePrice(sym, price);
-            }
-          },
-          onError: (err) => {
-            binLastError = err?.message || 'Binance quote stream error';
-          },
-        });
-        if (running) {
-          binWatcher = handle;
-          binWatchedKey = nextBinKey;
-        } else {
-          await handle.stop().catch(() => {});
+    bucket.syms.push(sym);
+  }
+
+  // Stop streams for providers with no watched symbols
+  for (const [providerId, st] of providerStreams.entries()) {
+    if (!buckets.has(providerId)) {
+      if (st.watcher) {
+        try {
+          await st.watcher.stop();
+        } catch {
+          // ignore stop errors
         }
-      } catch (err) {
-        binLastError = err?.message || 'Failed to subscribe Binance quotes';
+        st.watcher = null;
       }
+      st.watchedKey = '';
+      st.needsRetry = false;
     }
   }
 
-  if (nextCtKey !== ctWatchedKey || (ctSyms.length > 0 && (ctNeedsRetry || !getCtraderStatus().connected))) {
-    ctNeedsRetry = false;
-    if (ctWatcher) {
+  // Reconcile active provider quote streams
+  for (const [providerId, { provider, syms }] of buckets.entries()) {
+    const st = getOrCreateStreamState(providerId);
+    const nextKey = syms.join(',');
+    const status = typeof provider.getStatus === 'function' ? provider.getStatus() : {};
+    const disconnected = status?.connected === false;
+
+    if (nextKey === st.watchedKey && !st.needsRetry && st.watcher && !disconnected) {
+      continue;
+    }
+
+    st.needsRetry = false;
+    if (st.watcher) {
       try {
-        await ctWatcher.stop();
+        await st.watcher.stop();
       } catch {
         // ignore stop errors
       }
-      ctWatcher = null;
-      ctWatchedKey = '';
+      st.watcher = null;
+      st.watchedKey = '';
     }
-    if (ctSyms.length > 0 && running) {
+
+    if (syms.length > 0 && running) {
       try {
-        ctLastError = null;
+        st.lastError = null;
         let errored = false;
-        const handle = await watchCtraderQuotes(ctSyms, {
+        const handle = await provider.watchQuotes(syms, {
           onData: (sym, quote) => {
             const price = extractQuotePrice(quote);
             if (price !== undefined) {
@@ -470,58 +461,22 @@ async function applySubscriptionReconcile() {
           },
           onError: (err) => {
             errored = true;
-            ctNeedsRetry = true;
-            ctLastError = err?.message || 'cTrader quote stream error';
+            st.needsRetry = true;
+            st.lastError = err?.message || `${provider.name} quote stream error`;
           },
         });
         if (!running) {
           await handle.stop().catch(() => {});
         } else if (errored) {
           await handle.stop().catch(() => {});
-          ctNeedsRetry = true;
+          st.needsRetry = true;
         } else {
-          ctWatcher = handle;
-          ctWatchedKey = nextCtKey;
+          st.watcher = handle;
+          st.watchedKey = nextKey;
         }
       } catch (err) {
-        ctNeedsRetry = true;
-        ctLastError = err?.message || 'Failed to subscribe cTrader quotes';
-      }
-    }
-  }
-
-  if (nextTvKey !== tvWatchedKey || (tvSyms.length > 0 && tvNeedsRetry)) {
-    tvNeedsRetry = false;
-    if (tvWatcher) {
-      try {
-        await tvWatcher.stop();
-      } catch {
-        // ignore stop errors
-      }
-      tvWatcher = null;
-      tvWatchedKey = '';
-    }
-    if (tvSyms.length > 0 && running) {
-      try {
-        const handle = await watchTradingViewQuotes(tvSyms, {
-          onData: (sym, quote) => {
-            const price = extractQuotePrice(quote);
-            if (price !== undefined) {
-              evaluatePrice(sym, price);
-            }
-          },
-          onError: () => {
-            tvNeedsRetry = true;
-          },
-        });
-        if (running) {
-          tvWatcher = handle;
-          tvWatchedKey = nextTvKey;
-        } else {
-          await handle.stop().catch(() => {});
-        }
-      } catch {
-        tvNeedsRetry = true;
+        st.needsRetry = true;
+        st.lastError = err?.message || `Failed to subscribe ${provider.name} quotes`;
       }
     }
   }
@@ -759,11 +714,12 @@ export function saveDirectUserAlerts(uid, payload) {
 
 export async function sendTestWechatAlert({
   openId,
-  symbol = 'ICMARKETS:USTEC',
+  symbol,
   price = '26888.50',
   message,
 } = {}) {
-  const cleanSym = normalizeSymbol(symbol) || 'ICMARKETS:USTEC';
+  const defaultSym = providerRegistry.getDefaultSymbol();
+  const cleanSym = normalizeSymbol(symbol || defaultSym) || defaultSym;
   const openIds = openId
     ? String(openId)
         .split(',')
@@ -797,7 +753,10 @@ export async function sendDailyHealthCheck({
   const cfg = getAlertEngineConfig();
   const activeCount = getActiveAlertCount(cfg);
   const watchedSyms = collectActiveWatchSymbols();
-  const ctStatus = getCtraderStatus();
+  const statuses = providerRegistry.getAllStatuses();
+  const providerSummary = Object.entries(statuses)
+    .map(([id, st]) => `${id}: ${st?.connected === true ? '已连接' : st?.configured ? '在线/待重连' : '未配置'}`)
+    .join(' | ');
   const openIds = openId
     ? String(openId)
         .split(',')
@@ -810,7 +769,7 @@ export async function sendDailyHealthCheck({
     priceText: `监控在线 (${watchedSyms.length} 个品种)`,
     conditionText: `每日在线自检 · 活跃告警 ${activeCount} 条`,
     timeText: formatBeijingTime(now),
-    remarkText: `cTrader: ${ctStatus.connected ? '已连接' : ctStatus.configured ? '待重连/休市' : '未配置'} | 冷却: ${cfg.cooldownSec}s | 点击返回 GZchart`,
+    remarkText: `${providerSummary || '无活跃源'} | 冷却: ${cfg.cooldownSec}s | 点击返回 GZchart`,
   });
 
   return sendPush({
@@ -907,13 +866,16 @@ export function getAlertEngineStatus(requestUid = null) {
     dailyCheckEnabled: cfg.dailyCheckEnabled,
     dailyCheckTime: cfg.dailyCheckTime,
     lastDailyCheckDate: runtimeState.lastDailyCheckDate || null,
-    streams: {
-      binanceWatching: binWatchedKey ? binWatchedKey.split(',') : [],
-      binanceLastError: binLastError,
-      ctraderWatching: ctWatchedKey ? ctWatchedKey.split(',') : [],
-      ctraderNeedsRetry: ctNeedsRetry,
-      ctraderLastError: ctLastError,
-    },
+    streams: Object.fromEntries(
+      [...providerStreams.entries()].map(([id, st]) => [
+        id,
+        {
+          watching: st.watchedKey ? st.watchedKey.split(',') : [],
+          needsRetry: st.needsRetry,
+          lastError: st.lastError,
+        },
+      ])
+    ),
     wechat: {
       openIdCount: wechat.openIdCount,
       templateConfigured: wechat.templateConfigured,
@@ -957,15 +919,16 @@ export async function startAlertEngine() {
 
   healthTimer = setInterval(() => {
     if (!running) return;
-    const allSyms = collectActiveWatchSymbols();
-    const needsCt = allSyms.some((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s));
-    const needsTv = allSyms.some((s) => isTradingViewSymbol(s));
-    if (
-      ctNeedsRetry ||
-      tvNeedsRetry ||
-      (needsCt && (!ctWatcher || !getCtraderStatus().connected)) ||
-      (needsTv && !tvWatcher)
-    ) {
+    let shouldReconcile = false;
+    for (const [id, st] of providerStreams.entries()) {
+      const p = providerRegistry.getProviderById(id);
+      const status = p && typeof p.getStatus === 'function' ? p.getStatus() : {};
+      if (st.needsRetry || (st.watchedKey && (!st.watcher || status?.connected === false))) {
+        shouldReconcile = true;
+        break;
+      }
+    }
+    if (shouldReconcile) {
       void reconcileSubscriptions();
     }
   }, HEALTH_INTERVAL_MS);
@@ -1003,20 +966,12 @@ export async function stopAlertEngine() {
   }
   flushRuntimeStateNow();
 
-  if (binWatcher) {
-    await binWatcher.stop().catch(() => {});
-    binWatcher = null;
-    binWatchedKey = '';
-  }
-  if (ctWatcher) {
-    await ctWatcher.stop().catch(() => {});
-    ctWatcher = null;
-    ctWatchedKey = '';
-  }
-  if (tvWatcher) {
-    await tvWatcher.stop().catch(() => {});
-    tvWatcher = null;
-    tvWatchedKey = '';
+  for (const st of providerStreams.values()) {
+    if (st.watcher) {
+      await st.watcher.stop().catch(() => {});
+      st.watcher = null;
+      st.watchedKey = '';
+    }
   }
 }
 
@@ -1027,8 +982,5 @@ export function resetAlertEngineForTests() {
     conditionCooldowns: {},
     lastDailyCheckDate: '',
   };
-  binLastError = null;
-  ctLastError = null;
-  ctNeedsRetry = false;
-  tvNeedsRetry = false;
+  providerStreams.clear();
 }

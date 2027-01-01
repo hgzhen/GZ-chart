@@ -135,10 +135,10 @@ function sendAgentJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
+import { providerRegistry } from './providers/registry.mjs';
+
 function normalizeSymbol(sym) {
-  const s = String(sym || '').trim().toUpperCase();
-  if (!s) return '';
-  return s.startsWith('TV:') ? s.slice(3) : s;
+  return providerRegistry.normalizeSymbol(sym);
 }
 
 function normalizeEpochMs(val, fallbackMs = Date.now()) {

@@ -14,70 +14,290 @@ import {
 
 type Unsubscribe = () => void;
 
-export const REGISTERED_TV_EXCHANGES = new Set([
-  'binance',
-  'binance_spot',
-  'binance_futures',
-  'icmarkets',
-  'ctrader',
-  'tv',
-  'sp',
-  'nasdaq',
-  'nyse',
-  'amex',
-  'dj',
-  'tvc',
-  'cboe',
-  'hsi',
-  'hkex',
-  'sse',
-  'szse',
-  'xetr',
-  'ftse',
-  'euronext',
-  'tse',
-  'cme',
-  'cme_mini',
-  'comex',
-  'nymex',
-  'cbot',
-  'cbot_mini',
-  'iceus',
-  'oanda',
-  'fx',
-  'forexcom',
-  'capitalcom',
-  'cryptocap',
-]);
+export interface PublicCategoryTabMeta {
+  id: string;
+  label: string;
+}
 
-export function toVelaTvSymbol(exchange: string, symbol: string): string {
+export interface PublicSourceTabMeta {
+  id: string;
+  label: string;
+  shortLabel: string;
+  badgeColor: string;
+  tone: string;
+  providerId: string;
+  configured: boolean;
+  marketParam?: string;
+  categories: PublicCategoryTabMeta[];
+}
+
+export interface PublicProviderMeta {
+  id: string;
+  name: string;
+  configured: boolean;
+  isDefaultFallback?: boolean;
+  is247?: boolean;
+  supportsDepth?: boolean;
+  defaultSymbol?: string | null;
+  exchanges: string[];
+  wrapperPrefix?: string | null;
+  sourceTabs: PublicSourceTabMeta[];
+  defaultCatalog: Record<string, SymbolDescriptor[]>;
+}
+
+export interface ProvidersMetaPayload {
+  providers: PublicProviderMeta[];
+  sourceTabs: PublicSourceTabMeta[];
+  exchanges: string[];
+  wrapperPrefixes: string[];
+}
+
+const PROVIDERS_META_STORAGE_KEY = 'gzchart-providers-meta-v1';
+
+const FALLBACK_PROVIDERS_META: ProvidersMetaPayload = {
+  providers: [
+    {
+      id: 'binance',
+      name: 'Binance',
+      configured: true,
+      isDefaultFallback: true,
+      is247: true,
+      supportsDepth: true,
+      defaultSymbol: 'BINANCE:BTCUSDT.P',
+      exchanges: ['binance', 'binance_spot', 'binance_futures'],
+      wrapperPrefix: null,
+      sourceTabs: [
+        {
+          id: 'futures',
+          label: 'Binance 合约',
+          shortLabel: 'BN',
+          badgeColor: '#F0B90B',
+          tone: 'futures',
+          providerId: 'binance',
+          configured: true,
+          marketParam: 'futures',
+          categories: [
+            { id: 'all', label: '全部分类' },
+            { id: 'crypto', label: '加密货币' },
+            { id: 'stock', label: '美股/股票合约' },
+            { id: 'tradfi', label: 'ETF/传统金融' },
+            { id: 'metal', label: '贵金属' },
+            { id: 'commodity', label: '原油/大宗' },
+          ],
+        },
+        {
+          id: 'spot',
+          label: 'Binance 现货',
+          shortLabel: 'BN',
+          badgeColor: '#D99B00',
+          tone: 'spot',
+          providerId: 'binance',
+          configured: true,
+          marketParam: 'spot',
+          categories: [
+            { id: 'all', label: '全部分类' },
+            { id: 'crypto', label: '加密货币' },
+            { id: 'stock', label: '股票代币' },
+            { id: 'tradfi', label: 'ETF/法币' },
+            { id: 'metal', label: '贵金属/RWA' },
+          ],
+        },
+      ],
+      defaultCatalog: {
+        binance: [
+          { ticker: 'BTCUSDT.P', description: 'BTC/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+          { ticker: 'ETHUSDT.P', description: 'ETH/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+          { ticker: 'SOLUSDT.P', description: 'SOL/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+          { ticker: 'BTCUSDT', description: 'BTC/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+        ],
+        binance_futures: [
+          { ticker: 'BTCUSDT.P', description: 'BTC/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+          { ticker: 'ETHUSDT.P', description: 'ETH/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
+        ],
+        binance_spot: [
+          { ticker: 'BTCUSDT', description: 'BTC/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+          { ticker: 'ETHUSDT', description: 'ETH/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
+        ],
+      },
+    },
+  ],
+  sourceTabs: [],
+  exchanges: ['binance', 'binance_spot', 'binance_futures'],
+  wrapperPrefixes: [],
+};
+FALLBACK_PROVIDERS_META.sourceTabs = FALLBACK_PROVIDERS_META.providers.flatMap((p) => p.sourceTabs);
+
+function loadCachedProvidersMeta(): ProvidersMetaPayload {
+  if (typeof window === 'undefined') return FALLBACK_PROVIDERS_META;
+  try {
+    const raw = window.localStorage.getItem(PROVIDERS_META_STORAGE_KEY);
+    if (!raw) return FALLBACK_PROVIDERS_META;
+    const parsed = JSON.parse(raw) as Partial<ProvidersMetaPayload> | null;
+    if (!parsed || !Array.isArray(parsed.providers) || parsed.providers.length === 0) {
+      return FALLBACK_PROVIDERS_META;
+    }
+    return {
+      providers: parsed.providers,
+      sourceTabs: Array.isArray(parsed.sourceTabs)
+        ? parsed.sourceTabs
+        : parsed.providers.filter((p) => p.configured).flatMap((p) => p.sourceTabs || []),
+      exchanges: Array.isArray(parsed.exchanges) ? parsed.exchanges : ['binance'],
+      wrapperPrefixes: Array.isArray(parsed.wrapperPrefixes) ? parsed.wrapperPrefixes : [],
+    };
+  } catch {
+    return FALLBACK_PROVIDERS_META;
+  }
+}
+
+let loadedProvidersMeta: ProvidersMetaPayload = loadCachedProvidersMeta();
+const providersMetaListeners = new Set<(meta: ProvidersMetaPayload) => void>();
+let providersFetchInflight: Promise<ProvidersMetaPayload> | null = null;
+
+export function getLoadedProvidersMeta(): ProvidersMetaPayload {
+  return loadedProvidersMeta;
+}
+
+export function subscribeProvidersMeta(cb: (meta: ProvidersMetaPayload) => void): Unsubscribe {
+  providersMetaListeners.add(cb);
+  return () => {
+    providersMetaListeners.delete(cb);
+  };
+}
+
+export function getRegisteredExchanges(): Set<string> {
+  const set = new Set<string>(['binance', 'binance_spot', 'binance_futures']);
+  for (const ex of loadedProvidersMeta.exchanges) {
+    if (ex) set.add(ex.toLowerCase());
+  }
+  return set;
+}
+
+export function extractExchangePrefix(symbol?: string | null): string | null {
+  if (!symbol) return null;
+  const s = symbol.trim();
+  const idx = s.indexOf(':');
+  if (idx <= 0) return null;
+  return s.slice(0, idx).toLowerCase();
+}
+
+export function getProviderMetaForSymbol(symbol?: string | null): PublicProviderMeta | null {
+  const fullSym = toFullSymbol(symbol || '');
+  const prefix = extractExchangePrefix(fullSym);
+  if (!prefix) {
+    return loadedProvidersMeta.providers.find((p) => p.isDefaultFallback) ?? null;
+  }
+  return (
+    loadedProvidersMeta.providers.find((p) =>
+      (p.exchanges || []).some((e) => e.toLowerCase() === prefix)
+    ) ?? null
+  );
+}
+
+export function is247Symbol(symbol?: string | null): boolean {
+  const fullSym = toFullSymbol(symbol || '');
+  const meta = getProviderMetaForSymbol(fullSym);
+  if (meta && typeof meta.is247 === 'boolean') return meta.is247;
+  return fullSym.startsWith('BINANCE:') || fullSym.startsWith('OKX:') || fullSym.startsWith('BYBIT:');
+}
+
+export function supportsDepthForSymbol(symbol?: string | null): boolean {
+  const fullSym = toFullSymbol(symbol || '');
+  const meta = getProviderMetaForSymbol(fullSym);
+  if (meta && typeof meta.supportsDepth === 'boolean') return meta.supportsDepth;
+  return fullSym.startsWith('BINANCE:') || fullSym.startsWith('OKX:') || fullSym.startsWith('BYBIT:');
+}
+
+export async function fetchMarketProviders(): Promise<ProvidersMetaPayload> {
+  if (providersFetchInflight) return providersFetchInflight;
+  providersFetchInflight = (async () => {
+    try {
+      const res = await fetch('/api/market/providers');
+      if (!res.ok) return loadedProvidersMeta;
+      const json = (await res.json()) as Partial<ProvidersMetaPayload>;
+      if (!json || !Array.isArray(json.providers) || json.providers.length === 0) {
+        return loadedProvidersMeta;
+      }
+      const next: ProvidersMetaPayload = {
+        providers: json.providers,
+        sourceTabs: Array.isArray(json.sourceTabs)
+          ? json.sourceTabs
+          : json.providers.filter((p) => p.configured).flatMap((p) => p.sourceTabs || []),
+        exchanges: Array.isArray(json.exchanges) ? json.exchanges : ['binance'],
+        wrapperPrefixes: Array.isArray(json.wrapperPrefixes) ? json.wrapperPrefixes : [],
+      };
+      loadedProvidersMeta = next;
+      try {
+        window.localStorage.setItem(PROVIDERS_META_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      for (const cb of providersMetaListeners) {
+        try {
+          cb(next);
+        } catch {
+          // ignore listener errors
+        }
+      }
+      return next;
+    } catch {
+      return loadedProvidersMeta;
+    } finally {
+      providersFetchInflight = null;
+    }
+  })();
+  return providersFetchInflight;
+}
+
+function getDefaultWrapperPrefix(): string | null {
+  for (const wp of loadedProvidersMeta.wrapperPrefixes) {
+    if (wp && wp.trim()) return wp.trim().toUpperCase();
+  }
+  return null;
+}
+
+export function toVelaSymbol(exchange: string, symbol: string): string {
+  const registered = getRegisteredExchanges();
+  const wp = getDefaultWrapperPrefix();
   const cleanSym = symbol.trim().toUpperCase();
   if (cleanSym.includes(':')) {
     const colonIdx = cleanSym.indexOf(':');
     const ex = cleanSym.slice(0, colonIdx);
     const rest = cleanSym.slice(colonIdx + 1);
-    if (REGISTERED_TV_EXCHANGES.has(ex.toLowerCase())) {
+    if (registered.has(ex.toLowerCase())) {
       return `${ex.toUpperCase()}:${rest}`;
     }
-    return `TV:${ex.toUpperCase()}:${rest}`;
+    return wp ? `${wp}${ex.toUpperCase()}:${rest}` : `${ex.toUpperCase()}:${rest}`;
   }
   const cleanEx = exchange.trim().toUpperCase();
   if (!cleanEx) return `BINANCE:${cleanSym}`;
-  if (REGISTERED_TV_EXCHANGES.has(cleanEx.toLowerCase())) {
+  if (registered.has(cleanEx.toLowerCase())) {
     return `${cleanEx}:${cleanSym}`;
   }
-  return `TV:${cleanEx}:${cleanSym}`;
+  return wp ? `${wp}${cleanEx}:${cleanSym}` : `${cleanEx}:${cleanSym}`;
 }
 
-export function toFullTvSymbol(symbol: string): string {
+export function toFullSymbol(symbol: string): string {
   const s = symbol.trim().toUpperCase();
-  if (s.startsWith('TV:')) return s.slice(3);
+  if (!s) return '';
+  for (const wp of loadedProvidersMeta.wrapperPrefixes) {
+    const upper = wp.toUpperCase();
+    if (upper && s.startsWith(upper)) {
+      return s.slice(upper.length);
+    }
+  }
+  const firstColon = s.indexOf(':');
+  if (firstColon > 0 && firstColon <= 4) {
+    const secondColon = s.indexOf(':', firstColon + 1);
+    if (secondColon > firstColon + 1) {
+      return s.slice(firstColon + 1);
+    }
+  }
   return s;
 }
 
-export function sameTvSymbol(a: string, b: string): boolean {
-  const na = toFullTvSymbol(a);
-  const nb = toFullTvSymbol(b);
+export function sameSymbol(a: string, b: string): boolean {
+  const na = toFullSymbol(a);
+  const nb = toFullSymbol(b);
   if (na === nb) return true;
   const tailA = na.includes(':') ? na.split(':').pop()! : na;
   const tailB = nb.includes(':') ? nb.split(':').pop()! : nb;
@@ -90,7 +310,7 @@ const anchoredFetchCache = new Map<string, { at: number; bars: OHLCV[] }>();
 const pendingHistoricalWindows = new Map<string, OHLCV[][]>();
 
 function pendingWindowKey(symbol: string, timeframe: string): string {
-  return `${toFullTvSymbol(symbol)}|${normalizeTf(timeframe)}`;
+  return `${toFullSymbol(symbol)}|${normalizeTf(timeframe)}`;
 }
 
 export function enqueuePendingHistoricalWindow(
@@ -206,13 +426,13 @@ function tfMs(tvTf: string): number {
   return parseTimeframeToMs(tvTf);
 }
 
-class TvPriceBus {
+class MarketPriceBus {
   private listeners = new Set<(symbol: string, price: number) => void>();
   private latest = new Map<string, number>();
 
   emit(symbol: string, price: number) {
     if (!Number.isFinite(price)) return;
-    const key = toFullTvSymbol(symbol);
+    const key = toFullSymbol(symbol);
     this.latest.set(key, price);
     for (const cb of this.listeners) {
       try {
@@ -224,7 +444,7 @@ class TvPriceBus {
   }
 
   getLatestPrice(symbol: string): number | undefined {
-    const key = toFullTvSymbol(symbol);
+    const key = toFullSymbol(symbol);
     return this.latest.get(key);
   }
 
@@ -236,7 +456,7 @@ class TvPriceBus {
   }
 }
 
-export const tvPriceBus = new TvPriceBus();
+export const marketPriceBus = new MarketPriceBus();
 
 export interface MarketRateLimitEvent {
   retryAfterSec: number;
@@ -346,7 +566,7 @@ class TvStreamHub {
           const key = `${msg.symbol}|${msg.timeframe}`;
           const sub = this.subs.get(key);
           if (!sub) return;
-          tvPriceBus.emit(msg.symbol, msg.bar.close);
+          marketPriceBus.emit(msg.symbol, msg.bar.close);
           for (const cb of sub.callbacks) {
             cb(msg.bar);
           }
@@ -435,7 +655,7 @@ export function subscribeLiveCandles(
   timeframe: string,
   cb: (bar: OHLCV) => void
 ): Unsubscribe {
-  return tvStreamHub.subscribe(toFullTvSymbol(symbol), normalizeTf(timeframe), cb);
+  return tvStreamHub.subscribe(toFullSymbol(symbol), normalizeTf(timeframe), cb);
 }
 
 export async function fetchCatchupBars(
@@ -444,7 +664,7 @@ export async function fetchCatchupBars(
   fromMs: number,
   toMs = Date.now()
 ): Promise<OHLCV[]> {
-  const fullSym = toFullTvSymbol(symbol);
+  const fullSym = toFullSymbol(symbol);
   if (!fullSym || !Number.isFinite(fromMs) || fromMs >= toMs) return [];
   const tvTf = normalizeTf(timeframe);
   const params = new URLSearchParams({
@@ -472,7 +692,7 @@ export async function fetchCatchupBars(
   }
 }
 
-export class TradingViewProvider implements DataProvider {
+export class MarketDataProvider implements DataProvider {
   private readonly exchangePrefix: string;
   private readonly catalog: SymbolDescriptor[];
 
@@ -502,26 +722,19 @@ export class TradingViewProvider implements DataProvider {
   }
 
   async listSymbols(): Promise<SymbolDescriptor[]> {
-    if (
-      this.exchangePrefix === 'BINANCE_SPOT' ||
-      this.exchangePrefix === 'BINANCE_FUTURES' ||
-      this.exchangePrefix === 'CTRADER'
-    ) {
+    const lowerPrefix = this.exchangePrefix.toLowerCase();
+    if (lowerPrefix === 'binance_spot' || lowerPrefix === 'binance_futures') {
       return [];
     }
-    if (
-      this.exchangePrefix === 'BINANCE' ||
-      this.exchangePrefix === 'ICMARKETS' ||
-      this.exchangePrefix === 'TV'
-    ) {
-      const market =
-        this.exchangePrefix === 'ICMARKETS'
-          ? 'ctrader'
-          : this.exchangePrefix === 'TV'
-            ? 'tradingview'
-            : 'binance';
-      const defaultPrefix =
-        market === 'ctrader' ? 'ICMARKETS' : market === 'tradingview' ? 'TVC' : 'BINANCE';
+    const meta = getLoadedProvidersMeta();
+    const matchedProvider = meta.providers.find(
+      (p) =>
+        p.exchanges[0] === lowerPrefix ||
+        (p.wrapperPrefix && p.wrapperPrefix.replace(/:$/, '').toLowerCase() === lowerPrefix)
+    );
+    if (matchedProvider && matchedProvider.configured) {
+      const market = matchedProvider.id;
+      const defaultPrefix = this.exchangePrefix || 'BINANCE';
       const cached = liveCatalogCache.get(market);
       if (cached && Date.now() - cached.at < 5 * 60_000) {
         return cached.items;
@@ -645,12 +858,12 @@ export class TradingViewProvider implements DataProvider {
       const targetTotal = Math.max(200, requestedLimit - 20);
       const targetWarmupBars = Math.min(500, Math.floor(targetTotal * 0.35));
       const targetForwardBars = Math.max(100, targetTotal - targetWarmupBars);
-      const isBinance = fullSym.startsWith('BINANCE:');
-      const gapFactor = isBinance ? 1.05 : stepMs >= 3_600_000 ? 1.65 : 1.5;
-      const warmupMs = isBinance
+      const isAlwaysOpen = is247Symbol(fullSym);
+      const gapFactor = isAlwaysOpen ? 1.05 : stepMs >= 3_600_000 ? 1.65 : 1.5;
+      const warmupMs = isAlwaysOpen
         ? Math.max(stepMs * 50, targetWarmupBars * stepMs * gapFactor)
         : Math.max(5 * 86_400_000, targetWarmupBars * stepMs * gapFactor);
-      const forwardMs = isBinance
+      const forwardMs = isAlwaysOpen
         ? Math.max(stepMs * 100, targetForwardBars * stepMs * gapFactor)
         : Math.max(7 * 86_400_000, targetForwardBars * stepMs * gapFactor);
       const fromMs = Math.max(0, anchor - warmupMs);
@@ -710,7 +923,7 @@ export class TradingViewProvider implements DataProvider {
         bars.length > 0 &&
         (range?.to == null || range.to >= Date.now() - 180_000)
       ) {
-        tvPriceBus.emit(fullSym, bars[bars.length - 1].close);
+        marketPriceBus.emit(fullSym, bars[bars.length - 1].close);
       }
       return bars;
     } catch {
@@ -735,10 +948,10 @@ export async function fetchForwardReplayBars(
   caughtUp: boolean;
   rateLimited?: MarketRateLimitEvent;
 }> {
-  const fullSym = toFullTvSymbol(symbol);
+  const fullSym = toFullSymbol(symbol);
   const tvTf = normalizeTf(timeframe);
   const stepMs = tfMs(tvTf);
-  const isBinance = fullSym.startsWith('BINANCE:');
+  const isAlwaysOpen = is247Symbol(fullSym);
   const now = Date.now();
   const nearNowTol = Math.max(2 * stepMs, 60_000);
 
@@ -747,7 +960,7 @@ export async function fetchForwardReplayBars(
   }
 
   const fromMs = afterTimeMs + Math.max(1000, Math.floor(stepMs * 0.5));
-  let windowEndMs = Math.min(now, afterTimeMs + targetBars * stepMs * (isBinance ? 1.05 : 1.6));
+  let windowEndMs = Math.min(now, afterTimeMs + targetBars * stepMs * (isAlwaysOpen ? 1.05 : 1.6));
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const params = new URLSearchParams({
@@ -777,7 +990,7 @@ export async function fetchForwardReplayBars(
       return { bars: [], caughtUp: true };
     }
 
-    // Widen across weekend/holiday gaps on non-24/7 markets (cTrader Forex/Indices)
+    // Widen across weekend/holiday gaps on non-24/7 markets
     windowEndMs = Math.min(now, windowEndMs + 7 * 86_400_000);
   }
 
@@ -793,19 +1006,19 @@ export async function fetchHistoricalWindow(
   bars: OHLCV[];
   rateLimited?: MarketRateLimitEvent;
 }> {
-  const fullSym = toFullTvSymbol(symbol);
+  const fullSym = toFullSymbol(symbol);
   const tvTf = normalizeTf(timeframe);
   const stepMs = tfMs(tvTf);
-  const isBinance = fullSym.startsWith('BINANCE:');
+  const isAlwaysOpen = is247Symbol(fullSym);
   const beforeTarget = Math.max(50, opts.beforeBars ?? 750);
   const afterTarget = Math.max(50, opts.afterBars ?? 750);
   const now = Date.now();
-  const gapFactor = isBinance ? 1.05 : stepMs >= 3_600_000 ? 1.7 : 1.55;
+  const gapFactor = isAlwaysOpen ? 1.05 : stepMs >= 3_600_000 ? 1.7 : 1.55;
 
-  let beforePadMs = isBinance
+  let beforePadMs = isAlwaysOpen
     ? Math.max(stepMs * 60, beforeTarget * stepMs * gapFactor)
     : Math.max(5 * 86_400_000, beforeTarget * stepMs * gapFactor);
-  let afterPadMs = isBinance
+  let afterPadMs = isAlwaysOpen
     ? Math.max(stepMs * 60, afterTarget * stepMs * gapFactor)
     : Math.max(5 * 86_400_000, afterTarget * stepMs * gapFactor);
 
@@ -843,7 +1056,7 @@ export async function fetchHistoricalWindow(
 
     if (
       (beforeCount >= Math.min(200, beforeTarget) && afterCount >= Math.min(200, afterTarget)) ||
-      isBinance ||
+      isAlwaysOpen ||
       (fromMs === 0 && toMs >= now - 60_000)
     ) {
       const before = bars.slice(Math.max(0, cutIdx - beforeTarget), cutIdx);
@@ -851,7 +1064,7 @@ export async function fetchHistoricalWindow(
       return { bars: [...before, ...after] };
     }
 
-    // Widen across long weekend/holiday closures on cTrader markets
+    // Widen across long weekend/holiday closures on non-24/7 markets
     beforePadMs += 7 * 86_400_000;
     afterPadMs += 7 * 86_400_000;
   }
@@ -875,7 +1088,7 @@ export async function fetchOlderHistoricalBars(
   failed?: boolean;
   rateLimited?: MarketRateLimitEvent;
 }> {
-  const fullSym = toFullTvSymbol(symbol);
+  const fullSym = toFullSymbol(symbol);
   const tvTf = normalizeTf(timeframe);
   const toMs = Math.floor(beforeTimeMs) - 1000;
   if (!fullSym || toMs <= 0) {
@@ -934,69 +1147,32 @@ export async function fetchNewerHistoricalBars(
   return fetchForwardReplayBars(symbol, timeframe, afterTimeMs, targetBars);
 }
 
-const CATALOGS: Record<string, SymbolDescriptor[]> = {
-  binance: [
-    { ticker: 'BTCUSDT.P', description: 'BTC/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'ETHUSDT.P', description: 'ETH/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'SOLUSDT.P', description: 'SOL/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'BNBUSDT.P', description: 'BNB/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'XRPUSDT.P', description: 'XRP/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'DOGEUSDT.P', description: 'DOGE/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'SUIUSDT.P', description: 'SUI/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'BTCUSD_PERP', description: 'BTC/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'ETHUSD_PERP', description: 'ETH/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'TSLAUSDT.P', description: 'TSLA/USDT (Binance 永续合约 · 美股/股票合约)', type: 'stock', prefix: 'BINANCE' },
-    { ticker: 'NVDAUSDT.P', description: 'NVDA/USDT (Binance 永续合约 · 美股/股票合约)', type: 'stock', prefix: 'BINANCE' },
-    { ticker: 'XAUUSDT.P', description: 'XAU/USDT (Binance 永续合约 · 贵金属)', type: 'commodity', prefix: 'BINANCE' },
-    { ticker: 'BTCUSDT', description: 'BTC/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'ETHUSDT', description: 'ETH/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'SOLUSDT', description: 'SOL/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'BNBUSDT', description: 'BNB/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-  ],
-  binance_futures: [
-    { ticker: 'BTCUSDT.P', description: 'BTC/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'ETHUSDT.P', description: 'ETH/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'SOLUSDT.P', description: 'SOL/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'BNBUSDT.P', description: 'BNB/USDT (Binance 永续合约)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'BTCUSD_PERP', description: 'BTC/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
-    { ticker: 'ETHUSD_PERP', description: 'ETH/USD (Binance 币本位永续)', type: 'futures', prefix: 'BINANCE' },
-  ],
-  binance_spot: [
-    { ticker: 'BTCUSDT', description: 'BTC/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'ETHUSDT', description: 'ETH/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'SOLUSDT', description: 'SOL/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'BNBUSDT', description: 'BNB/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'XRPUSDT', description: 'XRP/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-    { ticker: 'DOGEUSDT', description: 'DOGE/USDT (Binance 现货)', type: 'crypto', prefix: 'BINANCE' },
-  ],
-  icmarkets: [
-    { ticker: 'USTEC', description: 'US Tech 100 Index (IC Markets · cTrader)', type: 'index', prefix: 'ICMARKETS' },
-    { ticker: 'XAUUSD', description: 'Gold vs US Dollar (IC Markets · cTrader)', type: 'commodity', prefix: 'ICMARKETS' },
-    { ticker: 'US30', description: 'Wall Street 30 Index (IC Markets · cTrader)', type: 'index', prefix: 'ICMARKETS' },
-    { ticker: 'US500', description: 'US 500 Index (IC Markets · cTrader)', type: 'index', prefix: 'ICMARKETS' },
-    { ticker: 'EURUSD', description: 'Euro / US Dollar (IC Markets · cTrader)', type: 'forex', prefix: 'ICMARKETS' },
-    { ticker: 'GBPUSD', description: 'British Pound / US Dollar (IC Markets · cTrader)', type: 'forex', prefix: 'ICMARKETS' },
-    { ticker: 'USDJPY', description: 'US Dollar / Japanese Yen (IC Markets · cTrader)', type: 'forex', prefix: 'ICMARKETS' },
-    { ticker: 'XAGUSD', description: 'Silver vs US Dollar (IC Markets · cTrader)', type: 'commodity', prefix: 'ICMARKETS' },
-  ],
-  ctrader: [],
-  tv: [
-    { ticker: 'SPX', description: 'S&P 500 Index (标普500指数)', type: 'index', prefix: 'SP' },
-    { ticker: 'NDX', description: 'Nasdaq 100 Index (纳斯达克100指数)', type: 'index', prefix: 'NASDAQ' },
-    { ticker: 'DJI', description: 'Dow Jones Industrial Average (道琼斯工业指数)', type: 'index', prefix: 'DJ' },
-    { ticker: 'DXY', description: 'US Dollar Index (美元指数)', type: 'index', prefix: 'TVC' },
-    { ticker: 'VIX', description: 'CBOE Volatility Index (恐慌指数 VIX)', type: 'index', prefix: 'TVC' },
-    { ticker: 'HSI', description: 'Hang Seng Index (香港恒生指数)', type: 'index', prefix: 'HSI' },
-    { ticker: 'NI225', description: 'Nikkei 225 Index (日经225指数)', type: 'index', prefix: 'TVC' },
-    { ticker: 'DAX', description: 'Germany DAX 40 Index (德国DAX指数)', type: 'index', prefix: 'XETR' },
-  ],
-};
+export function getMergedDefaultCatalogs(): Record<string, SymbolDescriptor[]> {
+  const merged: Record<string, SymbolDescriptor[]> = {};
+  for (const p of loadedProvidersMeta.providers) {
+    if (!p.defaultCatalog) continue;
+    for (const [k, list] of Object.entries(p.defaultCatalog)) {
+      if (Array.isArray(list)) {
+        merged[k.toLowerCase()] = list;
+      }
+    }
+  }
+  return merged;
+}
 
-export function createTradingViewProviders(): Record<string, () => DataProvider> {
+export function createMarketProviders(
+  extraExchanges: Array<string | null | undefined> = []
+): Record<string, () => DataProvider> {
   const providers: Record<string, () => DataProvider> = {};
-  const ordered = [...REGISTERED_TV_EXCHANGES];
-  for (const name of ordered) {
-    providers[name] = () => new TradingViewProvider(name.toUpperCase(), CATALOGS[name] ?? []);
+  const registered = getRegisteredExchanges();
+  for (const ex of extraExchanges) {
+    if (ex && ex.trim()) {
+      registered.add(ex.trim().toLowerCase());
+    }
+  }
+  const catalogs = getMergedDefaultCatalogs();
+  for (const name of registered) {
+    providers[name] = () => new MarketDataProvider(name.toUpperCase(), catalogs[name] ?? []);
   }
   return providers;
 }

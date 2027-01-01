@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Folder, Play, Plus, RefreshCw, Save, Search, Trash2, Upload, X } from 'lucide-react';
 import { AlertsPanel, type AlertCreateDraft } from './AlertsPanel';
 import { WatchlistPanel } from './WatchlistPanel';
-import { toFullTvSymbol } from '../chart/tradingViewProvider';
+import { toFullSymbol } from '../chart/marketProvider';
 import {
   deletePersonalIndicator,
   extractPineIndicatorTitle,
@@ -256,7 +256,7 @@ export function SidePanels({
 
   if (!activePanel) return null;
 
-  const normalizedActive = toFullTvSymbol(activeSymbol);
+  const normalizedActive = toFullSymbol(activeSymbol);
   const qLower = filterText.trim().toLowerCase();
   const activeCustomGroup =
     activeGroupId !== 'all' && activeGroupId !== 'ungrouped'

@@ -18,7 +18,7 @@ import {
   type AlertFrequency,
   type PriceAlert,
 } from '../chart/alertStore';
-import { toFullTvSymbol, tvPriceBus } from '../chart/tradingViewProvider';
+import { toFullSymbol, marketPriceBus } from '../chart/marketProvider';
 
 export interface AlertCreateDraft {
   seq: number;
@@ -47,7 +47,7 @@ interface BackendAlertStatus {
 }
 
 function getDisplayFromSymbol(sym: string): string {
-  const n = toFullTvSymbol(sym);
+  const n = toFullSymbol(sym);
   const idx = n.indexOf(':');
   return idx !== -1 ? n.slice(idx + 1) : n;
 }
@@ -120,7 +120,7 @@ function AlertSymbolIcon({ symbol, display }: { symbol: string; display: string 
     );
   }
   if (
-    s.startsWith('ICMARKETS:') &&
+    !s.startsWith('BINANCE:') &&
     /^[A-Z]{6}$/.test(d) &&
     !d.startsWith('XTI') &&
     !d.startsWith('XBR') &&
@@ -165,7 +165,7 @@ export function AlertsPanel({
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formSymbol, setFormSymbol] = useState(() => toFullTvSymbol(activeSymbol));
+  const [formSymbol, setFormSymbol] = useState(() => toFullSymbol(activeSymbol));
   const [formCondition, setFormCondition] = useState<AlertCondition>('crossing');
   const [formPrice, setFormPrice] = useState(() => formatInputPrice(lastPrice));
   const [formFrequency, setFormFrequency] = useState<AlertFrequency>('once');
@@ -216,20 +216,20 @@ export function AlertsPanel({
   // Keep reference price synced while form is open for active symbol
   useEffect(() => {
     if (!formOpen) return;
-    if (toFullTvSymbol(formSymbol) === toFullTvSymbol(activeSymbol) && lastPrice !== undefined) {
+    if (toFullSymbol(formSymbol) === toFullSymbol(activeSymbol) && lastPrice !== undefined) {
       setFormRefPrice(lastPrice);
     }
   }, [formOpen, formSymbol, activeSymbol, lastPrice]);
 
   const openCreateForm = useCallback(
     (draft?: { symbol?: string; price?: number }) => {
-      const sym = toFullTvSymbol(draft?.symbol || activeSymbol);
+      const sym = toFullSymbol(draft?.symbol || activeSymbol);
       const curPrice =
-        sym === toFullTvSymbol(activeSymbol) &&
+        sym === toFullSymbol(activeSymbol) &&
         lastPrice !== undefined &&
         Number.isFinite(lastPrice)
           ? lastPrice
-          : tvPriceBus.getLatestPrice(sym);
+          : marketPriceBus.getLatestPrice(sym);
       const prefillPrice =
         draft?.price !== undefined && Number.isFinite(draft.price) && draft.price > 0
           ? draft.price
@@ -259,9 +259,9 @@ export function AlertsPanel({
 
   const openEditForm = (alert: PriceAlert) => {
     const curPrice =
-      toFullTvSymbol(alert.symbol) === toFullTvSymbol(activeSymbol) && lastPrice !== undefined
+      toFullSymbol(alert.symbol) === toFullSymbol(activeSymbol) && lastPrice !== undefined
         ? lastPrice
-        : tvPriceBus.getLatestPrice(alert.symbol);
+        : marketPriceBus.getLatestPrice(alert.symbol);
     setEditingId(alert.id);
     setFormSymbol(alert.symbol);
     setFormCondition(alert.condition);
@@ -293,13 +293,13 @@ export function AlertsPanel({
 
   const handlePickSymbolForForm = () => {
     onPickSymbol(async (pickedSym) => {
-      const full = toFullTvSymbol(pickedSym);
+      const full = toFullSymbol(pickedSym);
       setFormSymbol(full);
       setFormError(null);
       const cachedPrice =
-        full === toFullTvSymbol(activeSymbol) && lastPrice !== undefined
+        full === toFullSymbol(activeSymbol) && lastPrice !== undefined
           ? lastPrice
-          : tvPriceBus.getLatestPrice(full);
+          : marketPriceBus.getLatestPrice(full);
       if (cachedPrice !== undefined) {
         setFormRefPrice(cachedPrice);
         if (!editingId) setFormPrice(formatInputPrice(cachedPrice));
@@ -311,7 +311,7 @@ export function AlertsPanel({
         const json = (await res.json()) as { quotes?: Record<string, { lp?: number }> };
         const lp = json.quotes?.[full]?.lp;
         if (typeof lp === 'number' && Number.isFinite(lp)) {
-          tvPriceBus.emit(full, lp);
+          marketPriceBus.emit(full, lp);
           setFormRefPrice(lp);
           if (!editingId) setFormPrice(formatInputPrice(lp));
         }

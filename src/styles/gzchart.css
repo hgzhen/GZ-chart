@@ -3179,11 +3179,11 @@ html[data-of-theme='light'] {
   flex-shrink: 0;
 }
 
-.tvs-src-logo.ctrader {
+.tvs-src-logo.broker {
   background: #0284c7;
 }
 
-.tvs-src-logo.tradingview {
+.tvs-src-logo.feed {
   background: #2962ff;
 }
 

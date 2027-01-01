@@ -1,6 +1,6 @@
 import type { OHLCV } from '@luxalgo/vela/plugin';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
-import { estimateTimeframeMs, fetchForwardReplayBars } from './tradingViewProvider';
+import { estimateTimeframeMs, fetchForwardReplayBars } from './marketProvider';
 
 export interface ReplayNotice {
   kind: 'extending' | 'caught_up' | 'rate_limited';

@@ -1,5 +1,5 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
-import { sameTvSymbol } from './tradingViewProvider';
+import { sameSymbol } from './marketProvider';
 
 export type SerializedDrawingDoc = ReturnType<
   NonNullable<VelaWorkspace['active']>['chart']['drawings']['all']
@@ -229,8 +229,8 @@ function remapDrawingsForTarget(
   const priceSpan = maxPrice - minPrice;
 
   const targetSymbol = targetCell.symbol || '';
-  const sameSymbol = Boolean(
-    entry.sourceSymbol && targetSymbol && sameTvSymbol(entry.sourceSymbol, targetSymbol)
+  const isSameSymbol = Boolean(
+    entry.sourceSymbol && targetSymbol && sameSymbol(entry.sourceSymbol, targetSymbol)
   );
   const visRange = targetCell.chart.getVisibleRange();
   const visBounds = getVisiblePriceBounds(targetCell);
@@ -255,7 +255,7 @@ function remapDrawingsForTarget(
     const timeScale = viewSpan > 0 && timeSpan > viewSpan * 1.5 ? (viewSpan * 0.5) / timeSpan : 1;
 
     transformTime = (t) => Math.round(targetTime + (t - baseTime) * timeScale);
-    if (sameSymbol || basePrice <= 0 || targetPrice <= 0) {
+    if (isSameSymbol || basePrice <= 0 || targetPrice <= 0) {
       const dp = targetPrice - basePrice;
       transformPrice = (p) => p + dp;
     } else {
@@ -278,14 +278,14 @@ function remapDrawingsForTarget(
         minPrice <= visBounds.max + visPriceSpan * 0.25
       : true;
 
-    if (!sameSymbol || !overlapsTime || !overlapsPrice) {
+    if (!isSameSymbol || !overlapsTime || !overlapsPrice) {
       const timeScale = viewSpan > 0 && timeSpan > viewSpan * 1.5 ? (viewSpan * 0.5) / timeSpan : 1;
-      if (!sameSymbol || !overlapsTime) {
+      if (!isSameSymbol || !overlapsTime) {
         transformTime = (t) => Math.round(viewMidTime + (t - centerTime) * timeScale);
       }
       if (visBounds) {
         const targetMidPrice = (visBounds.min + visBounds.max) / 2;
-        if (!sameSymbol && centerPrice > 0 && targetMidPrice > 0) {
+        if (!isSameSymbol && centerPrice > 0 && targetMidPrice > 0) {
           const ratio = targetMidPrice / centerPrice;
           const scaledSpan = priceSpan * ratio;
           const extraScale =

@@ -5,7 +5,7 @@
     <a href="README.md">English</a> | <strong>简体中文</strong>
   </p>
   <p>
-    开源自托管 K 线看盘终端 — 可插拔自备数据源、K 线回放、模拟交易、自定义指标脚本与 AI Agent MCP 联动<br />
+    开源自托管 K 线看盘终端 — 内置 Binance、OKX 与 Bybit 公共行情源、可插拔数据源插件、K 线回放、模拟交易、自定义指标脚本与 AI Agent MCP 联动<br />
     配套基于 <strong>Rust + Tauri v2</strong> 的轻量化 Windows 桌面客户端（原生无边框多窗口）
   </p>
   <p>
@@ -22,10 +22,13 @@
 
 ## 核心特性
 
-### 1. 可插拔行情适配架构（自备数据源思路）
-- **适配器解耦设计（BYOD）**：项目本身不捆绑或分发任何第三方商业或公开行情源。如果你 Fork 或自托管本仓库，请自行准备合规的交易所、券商或自有行情接口，通过后端统一行情桥接层（REST 历史 K 线分页 + WebSocket 实时推送）归一化为标准 OHLCV 数据结构即可接入。
-- **本地磁盘区间缓存与高可用兜底**：内置历史 K 线本地磁盘按区间缓存、上游 `429` 限频冷却保护、断线自动重连与凭据续期机制，以及休市或上游异常时的本地缓存兜底思路。
-- **灵活的基准结算与重采样链路**：支持自定义日内涨跌幅基准（例如按 **UTC 00:00** 日线收盘结算）以及任意自定义周期的 K 线重采样合成。
+### 1. 内置公共行情源与可插拔插件架构
+- **开箱即用的三大公共 API 数据源（免 API Key）**：
+  - **Binance**：U 本位 / 币本位永续合约与现货（REST 历史分页、WebSocket 实时 K 线/报价/深度、限频冷却保护）。
+  - **OKX**：永续合约与现货（多页 REST 历史拉取、WebSocket `business` K 线与 `public` 行情/盘口推流）。
+  - **Bybit**：正向 / 反向永续合约与现货（游标分页品种同步、REST 历史分页、WebSocket snapshot+delta 行情/盘口合并）。
+- **后端插件注册表（`server/providers/registry.mjs`）**：启动时自动加载 `server/providers/` 内置源与 `server/providers.local/`（已在 `.gitignore` 中忽略，可通过 `GZCHART_EXTRA_PROVIDERS_DIR` 覆盖）外部/私有插件；支持在 `.env` 通过 `ENABLED_PROVIDERS` / `DISABLED_PROVIDERS` 按需开关，前端通过 `GET /api/market/providers` 自动发现来源标签、分类、配色与能力。
+- **有界本地磁盘缓存与 UTC 00:00 日内基准**：共享 LRU 内存缓存 + 防抖原子落盘（`server/providers/_diskCache.mjs`，限制单序列根数与单源最大文件数防爆盘），内置断线重连、合成周期重采样（`45m` / `3h` / `8h` / `3d`）及统一的 **UTC 00:00** 日内涨跌幅基准。
 
 ### 2. 多标签页栏与多屏跨窗联动
 - **浏览器式多工作区顶部标签栏（`36px`）**：
@@ -80,7 +83,9 @@
 ```text
 .
 ├── src/                         # Web 前端源码（VelaHost、多窗同步、模拟交易、UI 组件）
-├── server/                      # Node.js 后端源码（行情桥接适配 / 磁盘缓存 / 鉴权 / 同步 / 告警 / MCP 接口）
+├── server/                      # Node.js 后端源码（鉴权 / 同步 / 告警 / MCP 接口）
+│   ├── providers/               # 内置公共行情插件（registry.mjs、_diskCache.mjs、binance.mjs、okx.mjs、bybit.mjs）
+│   └── providers.local/         # 可选外部/私有行情插件目录（gitignored，不随仓库提交）
 ├── public/                      # 静态资源与 GZ 品牌图标
 ├── desktop-client/              # Rust + Tauri v2 Windows 桌面客户端源码与归档安装包
 │   ├── releases/V1.04/          # 预打包的 Windows NSIS 安装包 (GZchart_1.0.4_x64-setup.exe)
@@ -141,6 +146,19 @@ docker run -d \
   -v /path/to/gzchart/.env:/app/.env \
   gzchart:latest
 ```
+
+### 可选：挂载外部 / 私有数据源插件
+
+公开镜像默认不包含任何私有数据源源码与依赖。如需在个人部署中扩展额外数据源（避免维护双分支）：
+
+1. 在宿主机 `/path/to/providers.local` 放入插件 `.mjs` 文件及独立的 `package.json`，并在该目录内执行 `npm install --omit=dev`（Node.js 22 通过 `pathToFileURL` 动态加载时，会自动解析 `/app/server/providers.local/node_modules` 下的依赖）。
+2. 在 `docker run` 中增加只读卷挂载：
+
+```bash
+  -v /path/to/providers.local:/app/server/providers.local:ro
+```
+
+如需自定义插件目录位置，可传入 `-e GZCHART_EXTRA_PROVIDERS_DIR=/custom/dir`；也可用 `ENABLED_PROVIDERS` / `DISABLED_PROVIDERS` 灵活开关已加载的数据源。
 
 ### 方式二：低内存 VPS 预构建部署
 

@@ -1,6 +1,6 @@
 import type { OHLCV } from '@luxalgo/vela/plugin';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
-import { estimateTimeframeMs, sameTvSymbol } from './tradingViewProvider';
+import { estimateTimeframeMs, sameSymbol } from './marketProvider';
 import { getMonthSpanForTimeframe } from './customTimeframes';
 import type { ReplayBar } from './replayBroker';
 
@@ -231,7 +231,7 @@ export function createReplayMultiTfSync(
     if (!target) {
       return (ws.active?.id ?? getCells()[0]?.id) === cellId;
     }
-    const sameSym = infos.filter((info) => sameTvSymbol(info.symbol, target.symbol));
+    const sameSym = infos.filter((info) => sameSymbol(info.symbol, target.symbol));
     if (sameSym.length <= 1) return true;
     const minTfMs = Math.min(...sameSym.map((info) => info.tfMs));
     const finestCandidates = sameSym.filter((info) => info.tfMs === minTfMs);
@@ -251,10 +251,10 @@ export function createReplayMultiTfSync(
     const infos = getReplayCellInfos();
     if (infos.length < 2) return;
 
-    // Group active-replay cells by symbol using sameTvSymbol equivalence.
+    // Group active-replay cells by symbol using sameSymbol equivalence.
     const groups: CellInfo[][] = [];
     for (const info of infos) {
-      const existingGroup = groups.find((g) => sameTvSymbol(g[0].symbol, info.symbol));
+      const existingGroup = groups.find((g) => sameSymbol(g[0].symbol, info.symbol));
       if (existingGroup) {
         existingGroup.push(info);
       } else {
@@ -386,7 +386,7 @@ export function createReplayMultiTfSync(
     let maxOtherClock = -Infinity;
 
     for (const other of getReplayCellInfos()) {
-      if (other.id === cell.id || !sameTvSymbol(other.symbol, sym)) continue;
+      if (other.id === cell.id || !sameSymbol(other.symbol, sym)) continue;
       const otherReal = getRealBars(other.ctrl);
       const otherLast = otherReal[otherReal.length - 1];
       if (!otherLast) continue;
@@ -458,7 +458,7 @@ export function createReplayMultiTfSync(
 
         const activeCell = ws.active ?? getCells()[0];
         if (!activeCell) return;
-        if (!sameTvSymbol(cell.symbol || '', activeCell.symbol || '')) return;
+        if (!sameSymbol(cell.symbol || '', activeCell.symbol || '')) return;
         if (!isFinestReplayCellForSymbol(cell.id)) return;
 
         opts.onEffectiveReplayBar?.(cell.symbol || activeCell.symbol || '', bar);

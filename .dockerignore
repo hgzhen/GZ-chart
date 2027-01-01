@@ -1,0 +1,15 @@
+node_modules
+.git
+.env
+.env.local
+server/.cache
+server/.data
+server/providers.local
+desktop-client
+mcp-server/node_modules
+*.log
+*.tsbuildinfo
+astra_review*.md
+GZCHART_*GUIDE.md
+PROJECT_HANDOFF.md
+How to use GZ chart.md

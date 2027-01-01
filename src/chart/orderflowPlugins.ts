@@ -15,7 +15,7 @@ import {
 import { registerJumpHighlightLayer } from './jumpHighlightOverlay';
 import { paperDisplaySettings } from './paperDisplaySettings';
 import { registerReplayOverlayLayer } from './replayOverlay';
-import { toFullTvSymbol, tvPriceBus } from './tradingViewProvider';
+import { toFullSymbol, marketPriceBus } from './marketProvider';
 
 let registered = false;
 let orderflowReplayActive = false;
@@ -41,14 +41,14 @@ function snapContextPrice(price: number): number {
 
 function resolveAlertContextTarget(ctx: WidgetContext): { symbol: string; display: string; price: number } | null {
   if (ctx.pointer?.paneKind === 'study') return null;
-  const fullSym = toFullTvSymbol(ctx.symbol || '');
+  const fullSym = toFullSymbol(ctx.symbol || '');
   const display = fullSym.includes(':') ? fullSym.split(':', 2)[1] : fullSym;
   if (!display) return null;
 
   const rawPrice =
     ctx.pointer?.price != null && Number.isFinite(ctx.pointer.price)
       ? ctx.pointer.price
-      : tvPriceBus.getLatestPrice(fullSym);
+      : marketPriceBus.getLatestPrice(fullSym);
   if (rawPrice == null || !Number.isFinite(rawPrice) || rawPrice <= 0) {
     return null;
   }

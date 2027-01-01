@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { toFullTvSymbol, toVelaTvSymbol } from '../chart/tradingViewProvider';
+import { toFullSymbol, toVelaSymbol } from '../chart/marketProvider';
 import {
   getWatchlistGroupPathLabel,
   searchHitToWatchlistItem,
@@ -172,7 +172,7 @@ function WatchlistSymbolIcon({ item }: { item: WatchlistItem }) {
     );
   }
 
-  if (/^[A-Z]{6}$/.test(d) && (item.category === 'forex' || s.startsWith('ICMARKETS:'))) {
+  if (/^[A-Z]{6}$/.test(d) && item.category === 'forex') {
     const base = d.slice(0, 3);
     const quote = d.slice(3, 6);
     const bStyle = CCY_PALETTE[base] || { bg: '#2563eb', fg: '#ffffff', label: base.slice(0, 2) };
@@ -380,7 +380,7 @@ export function WatchlistPanel({
     };
   }, [filterText]);
 
-  const normalizedActive = toFullTvSymbol(activeSymbol);
+  const normalizedActive = toFullSymbol(activeSymbol);
   const qLower = filterText.trim().toLowerCase();
 
   const topGroups = useMemo(() => groups.filter((g) => !g.parentId), [groups]);
@@ -1604,7 +1604,7 @@ export function WatchlistPanel({
               </button>
             </div>
             {searchHits.map((h, i) => {
-              const velaSym = toFullTvSymbol(toVelaTvSymbol(h.prefix || h.exchange, h.symbol));
+              const velaSym = toFullSymbol(toVelaSymbol(h.prefix || h.exchange, h.symbol));
               const existingItem = getItem(velaSym);
               const inWatch = hasSymbol(velaSym);
               const inTarget = selectedGroup

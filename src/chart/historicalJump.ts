@@ -9,8 +9,8 @@ import {
   fetchHistoricalWindow,
   fetchNewerHistoricalBars,
   fetchOlderHistoricalBars,
-  sameTvSymbol,
-} from './tradingViewProvider';
+  sameSymbol,
+} from './marketProvider';
 
 interface ChartOrchestratorLike {
   rawBars: OHLCV[];
@@ -676,13 +676,13 @@ export function createHistoricalJumpManager(
       const st = historicalCells.get(cell.id);
       if (!st) {
         // If symbol changed while not in historical mode, ensure any leftover highlight is cleared
-        if (!sameTvSymbol(prev.symbol, symbol)) {
+        if (!sameSymbol(prev.symbol, symbol)) {
           setJumpHighlight(cell.id, null);
         }
         return;
       }
 
-      if (!sameTvSymbol(st.symbol, symbol)) {
+      if (!sameSymbol(st.symbol, symbol)) {
         historicalCells.delete(cell.id);
         setJumpHighlight(cell.id, null);
         emitStatus();

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { notifySyncedStorageChange } from './cloudSync';
 import { sanitizeBrokerSnapshot, type ReplayBrokerSnapshot } from './replayBroker';
-import { toFullTvSymbol } from './tradingViewProvider';
+import { toFullSymbol } from './marketProvider';
 
 export const REPLAY_SAVES_STORAGE_KEY = 'gzchart-replay-saves-v1';
 const MAX_MANUAL_SAVES = 30;
@@ -25,7 +25,7 @@ export interface ReplaySavesState {
 }
 
 export function formatReplaySymbolShort(symbol: string): string {
-  const full = toFullTvSymbol(symbol || '');
+  const full = toFullSymbol(symbol || '');
   const idx = full.indexOf(':');
   return idx !== -1 ? full.slice(idx + 1) : full;
 }
@@ -65,7 +65,7 @@ function makeSaveId(): string {
 function normalizeSaveRecord(raw: unknown, forcedKind?: 'auto' | 'manual'): ReplaySaveRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const symbol = typeof o.symbol === 'string' ? toFullTvSymbol(o.symbol) : '';
+  const symbol = typeof o.symbol === 'string' ? toFullSymbol(o.symbol) : '';
   const cursorTime = Number(o.cursorTime);
   if (!symbol || !Number.isFinite(cursorTime) || cursorTime <= 0) return null;
 
@@ -179,7 +179,7 @@ export function saveAutoReplayCheckpoint(
   input: SaveReplayProgressInput,
   opts?: { notifyCloud?: boolean }
 ): ReplaySaveRecord | null {
-  const fullSym = toFullTvSymbol(input.symbol || '');
+  const fullSym = toFullSymbol(input.symbol || '');
   if (!fullSym || !Number.isFinite(input.cursorTime) || input.cursorTime <= 0) return null;
 
   const tf = String(input.timeframe || '5').trim() || '5';
@@ -213,7 +213,7 @@ export function clearAutoReplayCheckpoint(): void {
 }
 
 export function saveManualReplayRecord(input: SaveReplayProgressInput): ReplaySaveRecord | null {
-  const fullSym = toFullTvSymbol(input.symbol || '');
+  const fullSym = toFullSymbol(input.symbol || '');
   if (!fullSym || !Number.isFinite(input.cursorTime) || input.cursorTime <= 0) return null;
 
   const tf = String(input.timeframe || '5').trim() || '5';

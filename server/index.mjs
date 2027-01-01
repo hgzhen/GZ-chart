@@ -3,45 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import {
-  getBinanceCandles,
-  getBinanceCatalog,
-  getBinanceCategoryCounts,
-  getBinanceDepth,
-  getBinanceQuotes,
-  getBinanceRateLimitStatus,
-  getBinanceSymbolInfo,
-  isBinanceSymbol,
-  searchBinanceSymbols,
-  watchBinanceCandle,
-  watchBinanceQuotes,
-} from './binance.mjs';
-import {
-  exchangeCtraderOAuthCode,
-  getCtraderCandles,
-  getCtraderCatalog,
-  getCtraderCategoryCounts,
-  getCtraderQuotes,
-  getCtraderStatus,
-  getCtraderSymbolInfo,
-  hasCtraderSymbol,
-  loadEnvFile,
-  searchCtraderSymbols,
-  watchCtraderCandle,
-  watchCtraderQuotes,
-} from './ctrader.mjs';
-import {
-  getTradingViewCandles,
-  getTradingViewCatalog,
-  getTradingViewCategoryCounts,
-  getTradingViewQuotes,
-  getTradingViewStatus,
-  getTradingViewSymbolInfo,
-  isTradingViewSymbol,
-  searchTradingViewSymbols,
-  watchTradingViewCandle,
-  watchTradingViewQuotes,
-} from './tradingview.mjs';
+import { loadEnvFile } from './env.mjs';
+import { initProviderRegistry, providerRegistry } from './providers/registry.mjs';
 import { getSessionUser, handleAuthRoute, hasCsrfHeader } from './auth.mjs';
 import { handleSyncRoute } from './syncStore.mjs';
 import { handleAgentRoute } from './agentApi.mjs';
@@ -58,9 +21,11 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const CACHE_ROOT = path.join(__dirname, '.cache');
 const PORT = Number(process.env.PORT || 3001);
 
 loadEnvFile(ROOT_DIR);
+await initProviderRegistry({ rootDir: ROOT_DIR, serverDir: __dirname, cacheRoot: CACHE_ROOT });
 
 // Simple TTL caches
 const searchCache = new Map();
@@ -198,6 +163,13 @@ function parseRequestUrl(req) {
   }
 }
 
+function providerStateKey() {
+  return providerRegistry
+    .getProviders()
+    .map((p) => `${p.id}:${providerRegistry.isProviderConfigured(p) ? 1 : 0}`)
+    .join(',');
+}
+
 const server = http.createServer(async (req, res) => {
   const parsed = parseRequestUrl(req);
   const pathname = parsed.pathname;
@@ -227,13 +199,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/agent/')) {
       await handleAgentRoute(req, res, pathname, parsed, readJsonBody, {
         fetchLatestPrice: async (sym) => {
-          const quoteMap = isTradingViewSymbol(sym)
-            ? await getTradingViewQuotes([sym])
-            : isBinanceSymbol(sym)
-              ? await getBinanceQuotes([sym])
-              : getCtraderStatus().configured
-                ? await getCtraderQuotes([sym])
-                : {};
+          const quoteMap = await providerRegistry.getQuotesForSymbols([sym]);
           const q = quoteMap[sym] || Object.values(quoteMap)[0];
           const p = Number(q?.lp ?? q?.lastPrice ?? q?.price);
           return Number.isFinite(p) && p > 0 ? p : undefined;
@@ -310,106 +276,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (route === '/api/providers' && req.method === 'GET') {
+      sendJson(res, 200, providerRegistry.getPublicProvidersMeta());
+      return;
+    }
+
     if (route === '/api/health') {
+      const statuses = providerRegistry.getAllStatuses();
+      const active = providerRegistry.getActiveProviders();
       sendJson(res, 200, {
         ok: true,
         time: Date.now(),
-        primarySource: 'binance',
-        binanceRateLimit: getBinanceRateLimitStatus(),
-        ctrader: getCtraderStatus(),
-        tradingview: getTradingViewStatus(),
+        primarySource: active[0]?.id || 'none',
+        providers: statuses,
+        ...(statuses.binance?.rateLimit ? { binanceRateLimit: statuses.binance.rateLimit } : {}),
         alerts: getAlertEnginePublicHealth(),
       });
       return;
     }
-
-    if (pathname === '/api/ctrader/status') {
-      sendJson(res, 200, getCtraderStatus());
-      return;
-    }
-
-    if (pathname === '/api/ctrader/callback') {
-      const code = parsed.searchParams.get('code');
-      const errMsg = parsed.searchParams.get('error_description') || parsed.searchParams.get('error');
-      const redirectUri = `http://${req.headers.host || 'localhost:3001'}/api/ctrader/callback`;
-      let statusHtml = '';
-      if (errMsg) {
-        statusHtml = `<p style="color:#f23645">授权失败：${errMsg}</p>`;
-      } else if (code) {
-        try {
-          await exchangeCtraderOAuthCode(code, redirectUri);
-          statusHtml = `<p style="color:#089981;font-weight:600">cTrader OAuth 授权成功！Access Token 已自动写入本地 .env 并刷新连接，你可以关闭此页面并返回图表。</p>`;
-        } catch (ex) {
-          statusHtml = `<p style="color:#f59e0b">已收到授权码 code：<code>${code}</code></p><p>自动换取 Token 时提示：${ex?.message || ex}</p>`;
-        }
-      } else {
-        statusHtml = `<p>未检测到授权码参数 (?code=...)</p>`;
-      }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(
-        `<!doctype html><html><body style="font-family:sans-serif;background:#151619;color:#e8e8e8;padding:32px"><h2>GZchart · cTrader Open API</h2>${statusHtml}</body></html>`
-      );
-      return;
-    }
-
-const CATEGORY_COUNT_KEYS = ['all', 'crypto', 'stock', 'tradfi', 'index', 'forex', 'metal', 'commodity'];
-
-function mergeCategoryCounts(...maps) {
-  const out = {};
-  for (const k of CATEGORY_COUNT_KEYS) out[k] = 0;
-  for (const m of maps) {
-    if (!m || typeof m !== 'object') continue;
-    for (const k of CATEGORY_COUNT_KEYS) {
-      out[k] += Number(m[k] || 0);
-    }
-  }
-  return out;
-}
-
-function dedupeSymbolItems(items) {
-  const seen = new Set();
-  const out = [];
-  for (const it of items) {
-    if (!it?.symbol || seen.has(it.symbol)) continue;
-    seen.add(it.symbol);
-    out.push(it);
-  }
-  return out;
-}
 
     if (route === '/api/catalog') {
       const market = (parsed.searchParams.get('market') || parsed.searchParams.get('source') || 'all')
         .trim()
         .toLowerCase();
       const category = (parsed.searchParams.get('category') || 'all').trim().toLowerCase();
-      if (market === 'tradingview' || market === 'tv') {
-        const items = getTradingViewCatalog(category);
-        sendJson(res, 200, { items, source: 'tradingview' });
-        return;
-      }
-      if (market === 'ctrader' || market === 'icmarkets') {
-        const items = getCtraderStatus().configured
-          ? await getCtraderCatalog(category).catch(() => [])
-          : [];
-        sendJson(res, 200, { items, source: 'ctrader' });
-        return;
-      }
-      if (market === 'all') {
-        const [binRes, ctRes] = await Promise.allSettled([
-          getBinanceCatalog('all', category),
-          getCtraderStatus().configured ? getCtraderCatalog(category) : Promise.resolve([]),
-        ]);
-        const binItems = binRes.status === 'fulfilled' ? binRes.value : [];
-        const ctItems = ctRes.status === 'fulfilled' ? ctRes.value : [];
-        const tvItems = getTradingViewCatalog(category);
-        sendJson(res, 200, {
-          items: [...binItems, ...ctItems, ...tvItems],
-          source: 'mixed',
-        });
-        return;
-      }
-      const items = await getBinanceCatalog(market, category);
-      sendJson(res, 200, { items, source: 'binance' });
+      const result = await providerRegistry.getCatalogAll({ market, category });
+      sendJson(res, 200, result);
       return;
     }
 
@@ -423,111 +315,17 @@ function dedupeSymbolItems(items) {
         Math.max(10, Number(parsed.searchParams.get('limit') || 80) || 80),
         200
       );
-      const ctConfigured = getCtraderStatus().configured;
-      const key = `${ctConfigured ? 'ct1' : 'ct0'}|${market}|${category}|${q.toLowerCase()}|${limit}`;
+      const key = `${providerStateKey()}|${market}|${category}|${q.toLowerCase()}|${limit}`;
       let payload = getCached(searchCache, key, 60_000);
       if (!payload) {
-        let items = [];
-        let categoryCounts;
-        if (market === 'tradingview' || market === 'tv') {
-          items = await searchTradingViewSymbols(q, category, limit);
-          categoryCounts = getTradingViewCategoryCounts();
-        } else if (market === 'ctrader' || market === 'icmarkets') {
-          const [itemsRes, countsRes] = await Promise.all([
-            ctConfigured ? searchCtraderSymbols(q, category, limit).catch(() => []) : [],
-            ctConfigured ? getCtraderCategoryCounts().catch(() => mergeCategoryCounts()) : mergeCategoryCounts(),
-          ]);
-          items = itemsRes;
-          categoryCounts = countsRes;
-        } else if (market === 'all') {
-          const tvCounts = getTradingViewCategoryCounts();
-          const countsPromise = Promise.allSettled([
-            getBinanceCategoryCounts('all'),
-            ctConfigured ? getCtraderCategoryCounts() : Promise.resolve(mergeCategoryCounts()),
-          ]).then(([bRes, cRes]) =>
-            mergeCategoryCounts(
-              bRes.status === 'fulfilled' ? bRes.value : null,
-              cRes.status === 'fulfilled' ? cRes.value : null,
-              tvCounts
-            )
-          );
-
-          let itemsPromise;
-          if (!q && (!category || category === 'all')) {
-            itemsPromise = Promise.allSettled([
-              ctConfigured ? searchCtraderSymbols('', 'all', 14) : Promise.resolve([]),
-              Promise.resolve(getTradingViewCatalog('index').slice(0, 12)),
-              searchBinanceSymbols('', 'um', 'crypto', 16),
-              searchBinanceSymbols('', 'um', 'stock', 12),
-              searchBinanceSymbols('', 'um', 'metal', 6),
-              searchBinanceSymbols('', 'spot', 'crypto', 8),
-              searchBinanceSymbols('', 'spot', 'stock', 8),
-            ]).then((settled) =>
-              dedupeSymbolItems(
-                settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
-              ).slice(0, limit)
-            );
-          } else {
-            itemsPromise = Promise.allSettled([
-              searchBinanceSymbols(q, 'all', category, limit),
-              ctConfigured ? searchCtraderSymbols(q, category, Math.ceil(limit / 2)) : Promise.resolve([]),
-              searchTradingViewSymbols(q, category, Math.ceil(limit / 2)),
-            ]).then(([binRes, ctRes, tvRes]) => {
-              const binItems = binRes.status === 'fulfilled' ? binRes.value : [];
-              const ctItems = ctRes.status === 'fulfilled' ? ctRes.value : [];
-              const tvItems = tvRes.status === 'fulfilled' ? tvRes.value : [];
-              const qUpper = q.toUpperCase();
-              const isExact = (it) =>
-                qUpper &&
-                (it.ticker?.toUpperCase() === qUpper ||
-                  it.symbol?.toUpperCase() === qUpper ||
-                  it.apiSymbol?.toUpperCase() === qUpper);
-
-              if (!q) {
-                return dedupeSymbolItems([
-                  ...ctItems.slice(0, Math.ceil(limit / 3)),
-                  ...tvItems.slice(0, Math.ceil(limit / 3)),
-                  ...binItems,
-                ]).slice(0, limit);
-              }
-              return dedupeSymbolItems([
-                ...ctItems.filter(isExact),
-                ...tvItems.filter(isExact),
-                ...binItems.filter(isExact),
-                ...ctItems.slice(0, 20),
-                ...tvItems.slice(0, 25),
-                ...binItems,
-              ]).slice(0, limit);
-            });
-          }
-
-          const [resolvedItems, resolvedCounts] = await Promise.all([itemsPromise, countsPromise]);
-          items = resolvedItems;
-          categoryCounts = resolvedCounts;
-        } else {
-          const [resolvedItems, resolvedCounts] = await Promise.all([
-            searchBinanceSymbols(q, market, category, limit),
-            getBinanceCategoryCounts(market).catch(() => mergeCategoryCounts()),
-          ]);
-          items = resolvedItems;
-          categoryCounts = resolvedCounts;
-        }
-        payload = { items, categoryCounts };
+        payload = await providerRegistry.searchAll({ q, market, category, limit });
         setCached(searchCache, key, payload, 250);
       }
-      const source =
-        market === 'tradingview' || market === 'tv'
-          ? 'tradingview'
-          : market === 'ctrader' || market === 'icmarkets'
-            ? 'ctrader'
-            : market === 'all'
-              ? 'mixed'
-              : 'binance';
       sendJson(res, 200, {
         items: payload.items,
         categoryCounts: payload.categoryCounts,
         total: payload.items.length,
-        source,
+        source: payload.source,
       });
       return;
     }
@@ -538,65 +336,18 @@ function dedupeSymbolItems(items) {
         sendJson(res, 400, { error: 'Missing symbol' });
         return;
       }
-      if (isTradingViewSymbol(symbol)) {
-        const key = `tv|${symbol.toUpperCase()}`;
-        let info = getCached(infoCache, key, 10 * 60_000);
-        if (!info) {
-          info = await getTradingViewSymbolInfo(symbol).catch(() => null);
-          if (info) setCached(infoCache, key, info, 300);
-        }
-        if (!info) {
-          const clean = symbol.toUpperCase().replace(/^TV:/, '');
-          const colonIdx = clean.indexOf(':');
-          const prefix = colonIdx !== -1 ? clean.slice(0, colonIdx) : 'TVC';
-          const ticker = colonIdx !== -1 ? clean.slice(colonIdx + 1) : clean;
-          info = {
-            ticker,
-            tickerid: clean,
-            prefix,
-            description: `${ticker} (TradingView)`,
-            type: 'index',
-            pricescale: 100,
-            minmov: 1,
-            timezone: 'Etc/UTC',
-            session: '24x5',
-          };
-        }
-        sendJson(res, 200, { info, source: 'tradingview' });
+      const provider = await providerRegistry.resolveProviderAsync(symbol);
+      if (!provider) {
+        sendJson(res, 503, { error: 'No market data provider available for symbol' });
         return;
       }
-      if (!isBinanceSymbol(symbol)) {
-        const key = `ct|${symbol.toUpperCase()}`;
-        let info = getCached(infoCache, key, 10 * 60_000);
-        if (!info && getCtraderStatus().configured) {
-          info = await getCtraderSymbolInfo(symbol).catch(() => null);
-          if (info) setCached(infoCache, key, info, 300);
-        }
-        if (!info) {
-          const cleanTicker = symbol.includes(':') ? symbol.split(':', 2)[1] : symbol;
-          info = {
-            ticker: cleanTicker,
-            tickerid: symbol.toUpperCase(),
-            prefix: symbol.includes(':') ? symbol.split(':', 2)[0].toUpperCase() : 'ICMARKETS',
-            description: `${cleanTicker} (cTrader)`,
-            type: 'cfd',
-            pricescale: 100,
-            minmov: 1,
-            timezone: 'Etc/UTC',
-            session: '24x5',
-          };
-        }
-        sendJson(res, 200, { info, source: 'ctrader' });
-        return;
-      }
-
-      const key = symbol.toUpperCase();
+      const key = `${provider.id}|${symbol.toUpperCase()}`;
       let info = getCached(infoCache, key, 10 * 60_000);
       if (!info) {
-        info = await getBinanceSymbolInfo(symbol);
-        setCached(infoCache, key, info, 300);
+        info = await provider.getSymbolInfo(symbol);
+        if (info) setCached(infoCache, key, info, 300);
       }
-      sendJson(res, 200, { info, source: 'binance' });
+      sendJson(res, 200, { info, source: provider.id });
       return;
     }
 
@@ -607,12 +358,13 @@ function dedupeSymbolItems(items) {
         sendJson(res, 400, { error: 'Missing symbol' });
         return;
       }
-      if (!isBinanceSymbol(symbol)) {
-        sendJson(res, 503, { error: 'Orderbook depth is currently available for Binance markets only' });
+      const provider = await providerRegistry.resolveProviderAsync(symbol);
+      if (!provider || typeof provider.getDepth !== 'function') {
+        sendJson(res, 503, { error: 'Orderbook depth is not available for this market provider' });
         return;
       }
-      const depth = await getBinanceDepth(symbol, Number.isFinite(limit) ? limit : 10);
-      sendJson(res, 200, { ...depth, source: 'binance' });
+      const depth = await provider.getDepth(symbol, Number.isFinite(limit) ? limit : 10);
+      sendJson(res, 200, { ...depth, source: provider.id });
       return;
     }
 
@@ -632,52 +384,20 @@ function dedupeSymbolItems(items) {
       const toSec = toParam != null && Number.isFinite(Number(toParam)) ? Number(toParam) : null;
       const reqCount = countParam != null && Number.isFinite(Number(countParam)) ? Number(countParam) : 1500;
 
-      if (isTradingViewSymbol(symbol)) {
-        const tvRes = await getTradingViewCandles({
-          symbol,
-          timeframe,
-          fromMs: fromSec !== null ? fromSec * 1000 : undefined,
-          toMs: toSec !== null ? toSec * 1000 : undefined,
-          count: reqCount,
-        });
-        sendJson(res, 200, {
-          bars: tvRes.bars,
-          source: 'tradingview',
-          symbol: tvRes.symbol,
-        });
+      const provider = await providerRegistry.resolveProviderAsync(symbol);
+      if (!provider) {
+        sendJson(res, 503, { error: 'No market data provider available for symbol' });
         return;
       }
-
-      const isCtraderExplicit =
-        symbol.toUpperCase().startsWith('ICMARKETS:') || symbol.toUpperCase().startsWith('CTRADER:');
-
-      if (isCtraderExplicit || (!isBinanceSymbol(symbol) && (await hasCtraderSymbol(symbol)))) {
-        if (!getCtraderStatus().configured) {
-          sendJson(res, 503, {
-            error: 'cTrader Open API is pending approval / not yet authorized with an Access Token.',
-            source: 'ctrader',
-          });
-          return;
-        }
-        const ctRes = await getCtraderCandles({
-          symbol,
-          timeframe,
-          fromMs: fromSec !== null ? fromSec * 1000 : undefined,
-          toMs: toSec !== null ? toSec * 1000 : undefined,
-          count: reqCount,
-        });
-        if (ctRes.ok) {
-          sendJson(res, 200, { bars: ctRes.bars, source: 'ctrader', symbol: ctRes.ctraderSymbol });
-          return;
-        }
+      if (!providerRegistry.isProviderConfigured(provider)) {
         sendJson(res, 503, {
-          error: ctRes.error || 'Failed to fetch cTrader candles',
-          source: 'ctrader',
+          error: `Provider "${provider.name}" is not configured.`,
+          source: provider.id,
         });
         return;
       }
 
-      const binRes = await getBinanceCandles({
+      const result = await provider.getCandles({
         symbol,
         timeframe,
         fromMs: fromSec !== null ? fromSec * 1000 : undefined,
@@ -685,10 +405,10 @@ function dedupeSymbolItems(items) {
         count: reqCount,
       });
       sendJson(res, 200, {
-        bars: binRes.bars,
-        source: 'binance',
-        market: binRes.market,
-        symbol: binRes.symbol,
+        bars: result.bars,
+        source: result.source || provider.id,
+        ...(result.market ? { market: result.market } : {}),
+        symbol: result.symbol || symbol,
       });
       return;
     }
@@ -700,36 +420,27 @@ function dedupeSymbolItems(items) {
         .map((s) => s.trim())
         .filter(Boolean);
       if (symbols.length === 0) {
-        sendJson(res, 200, { quotes: {}, source: 'binance' });
+        sendJson(res, 200, { quotes: {}, source: 'none' });
         return;
       }
 
       const utcDayKey = Math.floor(Date.now() / 86_400_000);
-      const cacheKey = `${utcDayKey}|${getCtraderStatus().configured ? 'ct1' : 'ct0'}|${symbols.join(',')}`;
+      const cacheKey = `${utcDayKey}|${providerStateKey()}|${symbols.join(',')}`;
       let quotes = getCached(quotesCache, cacheKey, 1_500);
       if (!quotes) {
-        const tvSyms = symbols.filter((s) => isTradingViewSymbol(s));
-        const binSyms = symbols.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
-        const ctSyms = symbols.filter((s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s));
-        const [binRes, ctRes, tvRes] = await Promise.allSettled([
-          binSyms.length > 0 ? getBinanceQuotes(binSyms) : Promise.resolve({}),
-          ctSyms.length > 0 && getCtraderStatus().configured
-            ? getCtraderQuotes(ctSyms)
-            : Promise.resolve({}),
-          tvSyms.length > 0 ? getTradingViewQuotes(tvSyms) : Promise.resolve({}),
-        ]);
-        quotes = {
-          ...(binRes.status === 'fulfilled' ? binRes.value : {}),
-          ...(ctRes.status === 'fulfilled' ? ctRes.value : {}),
-          ...(tvRes.status === 'fulfilled' ? tvRes.value : {}),
-        };
+        quotes = await providerRegistry.getQuotesForSymbols(symbols);
         setCached(quotesCache, cacheKey, quotes, 100);
       }
       sendJson(res, 200, { quotes, source: 'mixed' });
       return;
     }
 
+    // Allow loaded providers to serve custom routes (e.g. OAuth callbacks / provider status)
     if (pathname.startsWith('/api/')) {
+      const handled = await providerRegistry.handleProviderRoute(req, res, pathname, parsed, {
+        sendJson,
+      });
+      if (handled) return;
       sendJson(res, 404, { error: 'Unknown API route' });
       return;
     }
@@ -754,7 +465,7 @@ function dedupeSymbolItems(items) {
       });
       res.end(
         JSON.stringify({
-          error: err.message || 'Binance rate limit cooldown',
+          error: err.message || 'Upstream rate limit cooldown',
           rateLimited: true,
           status: err.status || 429,
           market: err.market || 'um',
@@ -764,12 +475,8 @@ function dedupeSymbolItems(items) {
       );
       return;
     }
-    if (typeof err?.status === 'number' && err.status >= 400 && err.status < 500) {
-      res.writeHead(err.status, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(JSON.stringify({ error: err.message || 'Bad request' }));
+    if (typeof err?.status === 'number' && err.status >= 400 && err.status < 600) {
+      sendJson(res, err.status, { error: err.message || 'Request failed' });
       return;
     }
     sendJson(res, 502, { error: err?.message || 'Market bridge error' });
@@ -779,16 +486,14 @@ function dedupeSymbolItems(items) {
 // WebSocket multiplexing for /ws/market and /ws/tv
 const wss = new WebSocketServer({ noServer: true });
 const candleRooms = new Map(); // key: `${symbol}|${timeframe}` -> { clients, watcher, starting, symbol, timeframe, lastBar }
-const clientState = new WeakMap(); // ws -> { candleKeys: Set<string>, quoteWatcher }
+const clientState = new WeakMap(); // ws -> { candleKeys: Set<string>, quoteWatcher, quoteGen }
 
 async function ensureCandleWatcher(key, symbol, timeframe) {
-  const isTv = isTradingViewSymbol(symbol);
-  const isBin = !isTv && isBinanceSymbol(symbol);
-  if (!isTv && !isBin && !getCtraderStatus().configured) return;
+  const provider = await providerRegistry.resolveProviderAsync(symbol);
+  if (!provider || !providerRegistry.isProviderConfigured(provider)) return;
   const room = candleRooms.get(key);
   if (!room || room.watcher || room.starting) return;
   room.starting = true;
-  const srcLabel = isTv ? 'TradingView' : isBin ? 'Binance' : 'cTrader';
   try {
     const handlers = {
       onBar: (bar) => {
@@ -813,21 +518,17 @@ async function ensureCandleWatcher(key, symbol, timeframe) {
         }
       },
       onError: (err) => {
-        console.warn(`[${srcLabel} WS] candle watcher error (${key}):`, err?.message || err);
+        console.warn(`[${provider.name} WS] candle watcher error (${key}):`, err?.message || err);
       },
     };
-    const watcher = isTv
-      ? await watchTradingViewCandle(symbol, timeframe, handlers)
-      : isBin
-        ? await watchBinanceCandle(symbol, timeframe, handlers)
-        : await watchCtraderCandle(symbol, timeframe, handlers);
+    const watcher = await provider.watchCandle(symbol, timeframe, handlers);
     if (!candleRooms.has(key) || room.clients.size === 0) {
       await watcher.stop().catch(() => {});
     } else {
       room.watcher = watcher;
     }
   } catch (err) {
-    console.warn(`[${srcLabel} WS] failed to start candle watcher (${key}):`, err?.message || err);
+    console.warn(`[${provider.name} WS] failed to start candle watcher (${key}):`, err?.message || err);
   } finally {
     room.starting = false;
   }
@@ -906,12 +607,19 @@ wss.on('connection', (ws) => {
       await stopQuoteWatcher(ws);
       const myGen = st.quoteGen;
       const allSyms = msg.symbols.map((s) => String(s).trim()).filter(Boolean);
-      const tvSyms = allSyms.filter((s) => isTradingViewSymbol(s));
-      const binSyms = allSyms.filter((s) => !isTradingViewSymbol(s) && isBinanceSymbol(s));
-      const ctSyms = allSyms.filter(
-        (s) => !isTradingViewSymbol(s) && !isBinanceSymbol(s) && getCtraderStatus().configured
-      );
-      if (binSyms.length === 0 && ctSyms.length === 0 && tvSyms.length === 0) return;
+
+      const buckets = new Map();
+      for (const sym of allSyms) {
+        const provider = providerRegistry.resolveProviderSync(sym) || providerRegistry.getFallbackProvider();
+        if (!provider || !providerRegistry.isProviderConfigured(provider)) continue;
+        let list = buckets.get(provider);
+        if (!list) {
+          list = [];
+          buckets.set(provider, list);
+        }
+        list.push(sym);
+      }
+      if (buckets.size === 0) return;
 
       try {
         const handlers = {
@@ -926,11 +634,9 @@ wss.on('connection', (ws) => {
             }
           },
         };
-        const settled = await Promise.allSettled([
-          binSyms.length > 0 ? watchBinanceQuotes(binSyms, handlers) : Promise.resolve(null),
-          ctSyms.length > 0 ? watchCtraderQuotes(ctSyms, handlers) : Promise.resolve(null),
-          tvSyms.length > 0 ? watchTradingViewQuotes(tvSyms, handlers) : Promise.resolve(null),
-        ]);
+        const settled = await Promise.allSettled(
+          [...buckets.entries()].map(([provider, syms]) => provider.watchQuotes(syms, handlers))
+        );
         const activeHandles = [];
         let firstErr = null;
         for (const r of settled) {
@@ -988,7 +694,13 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[Market Bridge] Listening on http://0.0.0.0:${PORT} (Binance primary + cTrader Open API)`);
+  const loadedIds = providerRegistry.getProviders().map((p) => {
+    const ok = providerRegistry.isProviderConfigured(p);
+    return ok ? p.id : `${p.id}(unconfigured)`;
+  });
+  console.log(
+    `[Market Bridge] Listening on http://0.0.0.0:${PORT} (providers: ${loadedIds.join(', ') || 'none'})`
+  );
   void startAlertEngine().catch((err) => {
     console.error('[AlertEngine] 启动失败:', err?.message || err);
   });
