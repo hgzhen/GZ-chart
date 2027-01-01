@@ -2,7 +2,7 @@
   <img src="public/gz-favicon.png" width="76" height="76" alt="GZchart Logo" />
   <h1>GZchart</h1>
   <p>
-    <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+    <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.pt-BR.md">Português</a> | <a href="README.fr.md">Français</a>
   </p>
   <p>
     Open-source self-hosted charting terminal — built-in Binance, OKX &amp; Bybit public feeds, pluggable data plugins, bar replay, paper trading, custom indicator scripting &amp; AI Agent MCP.<br />

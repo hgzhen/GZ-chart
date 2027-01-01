@@ -2,7 +2,7 @@
   <img src="public/gz-favicon.png" width="76" height="76" alt="GZchart Logo" />
   <h1>GZchart</h1>
   <p>
-    <a href="README.md">English</a> | <strong>简体中文</strong>
+    <a href="README.md">English</a> | <strong>简体中文</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.pt-BR.md">Português</a> | <a href="README.fr.md">Français</a>
   </p>
   <p>
     开源自托管 K 线看盘终端 — 内置 Binance、OKX 与 Bybit 公共行情源、可插拔数据源插件、K 线回放、模拟交易、自定义指标脚本与 AI Agent MCP 联动<br />
