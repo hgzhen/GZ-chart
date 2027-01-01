@@ -10,16 +10,17 @@ import {
   SURFACE_CLOSE_EVENT,
 } from '@luxalgo/vela/ui';
 import { CLOUD_SYNC_APPLIED_EVENT, notifySyncedStorageChange } from './cloudSync';
+import { getLocale, t } from '../i18n';
 
-const ZH_COLOR_PICKER_I18N = {
-  locale: 'zh-Hans',
+const getColorPickerI18n = () => ({
+  locale: getLocale(),
   t(message: { id: string; defaultMessage: string } | string): string {
     if (typeof message === 'string') return message;
-    if (message.id === 'ui.colorPicker.opacity') return '不透明度';
-    if (message.id === 'ui.colorPicker.opacityPercent') return '不透明度（%）';
+    if (message.id === 'ui.colorPicker.opacity') return t('不透明度', 'Opacity');
+    if (message.id === 'ui.colorPicker.opacityPercent') return t('不透明度（%）', 'Opacity (%)');
     return message.defaultMessage;
   },
-};
+});
 
 export const PRICE_LINE_SETTINGS_KEY = 'gzchart-price-line-settings-v1';
 
@@ -42,10 +43,10 @@ export const DEFAULT_PRICE_LINE_SETTINGS: PriceLineSettings = {
   applyToLabel: true,
 };
 
-const STYLE_CHOICES: Array<{ value: PriceLineStyle; label: string }> = [
-  { value: 'dotted', label: '点线' },
-  { value: 'dashed', label: '虚线' },
-  { value: 'solid', label: '实线' },
+const STYLE_CHOICES: Array<{ value: PriceLineStyle; labelZh: string; labelEn: string }> = [
+  { value: 'dotted', labelZh: '点线', labelEn: 'Dotted' },
+  { value: 'dashed', labelZh: '虚线', labelEn: 'Dashed' },
+  { value: 'solid', labelZh: '实线', labelEn: 'Solid' },
 ];
 
 const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -492,14 +493,14 @@ export function mountPriceLineSettingsControl(
     const chartTheme = resolveTheme(themeMode);
     const initCfg = getPriceLineSettings();
 
-    const sectionEl = fieldSection('最新价线');
+    const sectionEl = fieldSection(t('最新价线', 'Last Price Line'));
     sectionEl.dataset.testid = 'sd-priceline-section';
     sectionEl.dataset.gzPricelineNode = '1';
 
     const colorCtrl = createColorField({
       shape: 'circle',
       theme: chartTheme,
-      i18n: ZH_COLOR_PICKER_I18N,
+      i18n: getColorPickerI18n(),
       getVal: () => {
         const cfg = getPriceLineSettings();
         return cfg.mode === 'custom' ? cfg.color : themeMode === 'light' ? '#787b86' : '#9598a1';
@@ -507,24 +508,24 @@ export function mountPriceLineSettingsControl(
       onVal: (v) => updatePriceLineSettings({ mode: 'custom', color: v }),
     });
     colorCtrl.el.dataset.testid = 'sd-priceline-color';
-    colorCtrl.el.setAttribute('aria-label', '最新价线颜色');
+    colorCtrl.el.setAttribute('aria-label', t('最新价线颜色', 'Last price line color'));
 
     const modeHintEl = document.createElement('span');
     modeHintEl.className = 'of-sd-priceline-hint';
     modeHintEl.dataset.testid = 'sd-priceline-mode-hint';
-    modeHintEl.textContent = '跟随 K 线';
+    modeHintEl.textContent = t('跟随 K 线', 'Follow candle');
 
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'of-sd-priceline-reset';
     resetBtn.dataset.testid = 'sd-priceline-reset';
-    resetBtn.textContent = '恢复跟随';
+    resetBtn.textContent = t('恢复跟随', 'Reset');
     resetBtn.addEventListener('click', () => {
       updatePriceLineSettings({ mode: 'follow_candle' });
     });
 
     const colorRow = fieldRow({
-      label: '颜色',
+      label: t('颜色', 'Color'),
       labelSize: 'sm',
       fit: true,
       className: 'vela-sd-row',
@@ -548,17 +549,18 @@ export function mountPriceLineSettingsControl(
     widthCtrl.el.dataset.testid = 'sd-priceline-width';
 
     const widthRow = fieldRow({
-      label: '宽度',
+      label: t('宽度', 'Width'),
       labelSize: 'sm',
       className: 'vela-sd-row',
       control: [widthCtrl.el],
     });
     widthRow.dataset.testid = 'sd-priceline-width-row';
+    colorRow.dataset.gzPricelineNode = '1';
     widthRow.dataset.gzPricelineNode = '1';
 
     const styleCtrl = buildFieldControl({
       kind: 'select',
-      options: STYLE_CHOICES.map((c) => ({ value: c.value, label: c.label })),
+      options: STYLE_CHOICES.map((c) => ({ value: c.value, label: t(c.labelZh, c.labelEn) })),
       value: initCfg.style,
       fill: false,
       theme: chartTheme,
@@ -568,7 +570,7 @@ export function mountPriceLineSettingsControl(
     styleCtrl.el.dataset.testid = 'sd-priceline-style';
 
     const styleRow = fieldRow({
-      label: '样式',
+      label: t('样式', 'Style'),
       labelSize: 'sm',
       className: 'vela-sd-row',
       control: styleCtrl.el,
@@ -577,7 +579,7 @@ export function mountPriceLineSettingsControl(
     styleRow.dataset.gzPricelineNode = '1';
 
     const applyLabelRow = fieldRow({
-      label: '同步右侧价格标签底色',
+      label: t('同步右侧价格标签底色', 'Tint price axis label'),
       labelSize: 'sm',
       bool: true,
       toggle: {

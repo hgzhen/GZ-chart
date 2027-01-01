@@ -1,4 +1,5 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { t } from '../i18n';
 
 export type TvSettingsTabId = 'style' | 'text' | 'coords' | 'visibility';
 
@@ -14,6 +15,14 @@ export const TV_SETTINGS_TAB_ORDER: readonly TvSettingsTabMeta[] = [
   { id: 'visibility', label: '可见性' },
 ];
 
+function localizedTabLabel(tab: TvSettingsTabMeta): string {
+  if (tab.id === 'style') return t('样式', 'Style');
+  if (tab.id === 'text') return t('文本', 'Text');
+  if (tab.id === 'coords') return t('坐标', 'Coords');
+  if (tab.id === 'visibility') return t('可见性', 'Visibility');
+  return tab.label;
+}
+
 export function classifySettingsSection(meta: {
   foldKey?: string | null;
   explicitTab?: string | null;
@@ -27,7 +36,10 @@ export function classifySettingsSection(meta: {
 export function resolveAvailableTabs(
   buckets: Record<TvSettingsTabId, unknown[]>
 ): TvSettingsTabMeta[] {
-  return TV_SETTINGS_TAB_ORDER.filter((tab) => (buckets[tab.id]?.length ?? 0) > 0);
+  return TV_SETTINGS_TAB_ORDER.filter((tab) => (buckets[tab.id]?.length ?? 0) > 0).map((tab) => ({
+    ...tab,
+    label: localizedTabLabel(tab),
+  }));
 }
 
 export function resolveDefaultSettingsTab(

@@ -7,6 +7,7 @@ import {
   type PersonalIndicatorItem,
 } from './personalIndicatorsStore';
 import { addPersonalIndicatorToActiveChart } from './pinePersistence';
+import { t, tf } from '../i18n';
 
 export type IndicatorPickerTab = 'all' | 'personal' | 'builtin';
 
@@ -76,10 +77,10 @@ export function installIndicatorPickerPersonalFolder(
   tabsBar.className = 'gz-ip-tabs';
   tabsBar.setAttribute('role', 'tablist');
 
-  const tabDefs: Array<{ id: IndicatorPickerTab; label: string }> = [
-    { id: 'all', label: '全部' },
-    { id: 'personal', label: '个人指标夹' },
-    { id: 'builtin', label: '内置' },
+  const tabDefs: Array<{ id: IndicatorPickerTab; labelZh: string; labelEn: string }> = [
+    { id: 'all', labelZh: '全部', labelEn: 'All' },
+    { id: 'personal', labelZh: '个人指标夹', labelEn: 'My Scripts' },
+    { id: 'builtin', labelZh: '内置', labelEn: 'Built-in' },
   ];
 
   const tabButtons = new Map<IndicatorPickerTab, HTMLButtonElement>();
@@ -88,7 +89,7 @@ export function installIndicatorPickerPersonalFolder(
     btn.type = 'button';
     btn.className = 'gz-ip-tab';
     btn.dataset.tab = def.id;
-    btn.textContent = def.label;
+    btn.textContent = t(def.labelZh, def.labelEn);
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       activeTab = def.id;
@@ -110,9 +111,9 @@ export function installIndicatorPickerPersonalFolder(
   const updateTabsUi = (personalCount: number) => {
     for (const [id, btn] of tabButtons) {
       btn.classList.toggle('is-active', activeTab === id);
-      if (id === 'personal') {
-        btn.textContent = `个人指标夹 (${personalCount})`;
-      }
+      if (id === 'all') btn.textContent = t('全部', 'All');
+      else if (id === 'builtin') btn.textContent = t('内置', 'Built-in');
+      else if (id === 'personal') btn.textContent = `${t('个人指标夹', 'My Scripts')} (${personalCount})`;
     }
   };
 
@@ -129,12 +130,12 @@ export function installIndicatorPickerPersonalFolder(
 
     const title = doc.createElement('span');
     title.className = 'gz-ip-section-title';
-    title.textContent = `个人指标夹 (${matchedItems.length})`;
+    title.textContent = `${t('个人指标夹', 'My Scripts')} (${matchedItems.length})`;
 
     const newBtn = doc.createElement('button');
     newBtn.type = 'button';
     newBtn.className = 'gz-ip-new-btn';
-    newBtn.textContent = '+ 新建脚本';
+    newBtn.textContent = t('+ 新建脚本', '+ New Script');
     newBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -158,8 +159,11 @@ export function installIndicatorPickerPersonalFolder(
       const empty = doc.createElement('div');
       empty.className = 'gz-ip-personal-empty';
       empty.textContent = allItems.length
-        ? `个人指标夹中无匹配「${queryText}」的脚本`
-        : '暂无个人脚本 — 点击右上角「+ 新建脚本」或在 Pine 编辑器点击「保存到个人指标夹」';
+        ? tf('个人指标夹中无匹配「{q}」的脚本', 'No saved scripts match "{q}"', { q: queryText })
+        : t(
+            '暂无个人脚本 — 点击右上角「+ 新建脚本」或在 Pine 编辑器点击「保存到个人指标夹」',
+            'No saved scripts yet — click "+ New Script" or save from the Pine Editor'
+          );
       section.appendChild(empty);
       return section;
     }
@@ -177,7 +181,7 @@ export function installIndicatorPickerPersonalFolder(
         input.type = 'text';
         input.className = 'gz-ip-rename-input';
         input.value = item.name;
-        input.setAttribute('aria-label', '重命名个人指标');
+        input.setAttribute('aria-label', t('重命名个人指标', 'Rename saved script'));
 
         const commitRename = () => {
           const val = input.value.trim();
@@ -218,11 +222,11 @@ export function installIndicatorPickerPersonalFolder(
         const nameEl = doc.createElement('span');
         nameEl.className = 'gz-ip-name';
         nameEl.textContent = item.name;
-        nameEl.title = `点击添加到图表：${item.name}`;
+        nameEl.title = `${t('点击添加到图表：', 'Click to add to chart: ')}${item.name}`;
 
         const badge = doc.createElement('span');
         badge.className = 'vela-ip-badge gz-ip-pine-badge';
-        badge.textContent = busyAddId === item.id ? '添加中...' : 'Pine';
+        badge.textContent = busyAddId === item.id ? t('添加中...', 'Adding...') : 'Pine';
 
         nameWrap.append(nameEl, badge);
 
@@ -232,8 +236,8 @@ export function installIndicatorPickerPersonalFolder(
         const editBtn = doc.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'gz-ip-act-btn';
-        editBtn.title = '在 Pine 编辑器中编辑';
-        editBtn.textContent = '编辑';
+        editBtn.title = t('在 Pine 编辑器中编辑', 'Edit in Pine Editor');
+        editBtn.textContent = t('编辑', 'Edit');
         editBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -246,8 +250,8 @@ export function installIndicatorPickerPersonalFolder(
         const renameBtn = doc.createElement('button');
         renameBtn.type = 'button';
         renameBtn.className = 'gz-ip-act-btn';
-        renameBtn.title = '重命名';
-        renameBtn.textContent = '重命名';
+        renameBtn.title = t('重命名', 'Rename');
+        renameBtn.textContent = t('重命名', 'Rename');
         renameBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -260,15 +264,15 @@ export function installIndicatorPickerPersonalFolder(
         delBtn.type = 'button';
         const isConfirming = confirmDeleteId === item.id;
         delBtn.className = `gz-ip-act-btn gz-ip-del-btn${isConfirming ? ' is-confirming' : ''}`;
-        delBtn.title = isConfirming ? '再次点击确认删除' : '删除';
-        delBtn.textContent = isConfirming ? '确认删除' : '删除';
+        delBtn.title = isConfirming ? t('再次点击确认删除', 'Click again to confirm delete') : t('删除', 'Delete');
+        delBtn.textContent = isConfirming ? t('确认删除', 'Confirm') : t('删除', 'Delete');
         delBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
           if (confirmDeleteId === item.id) {
             clearConfirmDelete();
             deletePersonalIndicator(item.id);
-            callbacks.onNotify?.(`已删除个人指标「${item.name}」`, 'info');
+            callbacks.onNotify?.(tf('已删除个人指标「{name}」', 'Deleted saved script "{name}"', { name: item.name }), 'info');
             picker.refresh?.();
           } else {
             clearConfirmDelete();
@@ -295,10 +299,13 @@ export function installIndicatorPickerPersonalFolder(
           void addPersonalIndicatorToActiveChart(ws, item).then((res) => {
             busyAddId = null;
             if (!res.ok) {
-              inlineError = `「${item.name}」加载失败：${res.error || '编译错误'}`;
+              inlineError = tf('「{name}」加载失败：{err}', 'Failed to load "{name}": {err}', {
+                name: item.name,
+                err: res.error || t('编译错误', 'compile error'),
+              });
               callbacks.onNotify?.(inlineError, 'error');
             } else {
-              callbacks.onNotify?.(`已将「${item.name}」添加到图表`, 'success');
+              callbacks.onNotify?.(tf('已将「{name}」添加到图表', 'Added "{name}" to chart', { name: item.name }), 'success');
             }
             if (picker.isOpen) picker.refresh?.();
           });

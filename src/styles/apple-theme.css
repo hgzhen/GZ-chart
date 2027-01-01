@@ -958,6 +958,7 @@ html[data-of-theme='light'] .of-tab-ctx-color-btn.active {
 .of-tb-theme-slot {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -965,6 +966,105 @@ html[data-of-theme='light'] .of-tab-ctx-color-btn.active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Language Settings Tab inside Vela Chart Settings Dialog */
+.of-sd-lang-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 6px;
+}
+
+.of-sd-lang-title {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--of-text-muted);
+}
+
+.of-sd-lang-hint {
+  margin: 0 0 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--of-text-muted);
+}
+
+.of-sd-lang-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.of-sd-lang-item {
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--of-border);
+  background: var(--ap-glass-subtle, transparent);
+  color: var(--of-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ap-dur-fast) var(--ap-ease),
+    border-color var(--ap-dur-fast) var(--ap-ease),
+    color var(--ap-dur-fast) var(--ap-ease);
+}
+
+.of-sd-lang-item:hover {
+  background: var(--ap-glass-hover, rgba(128, 128, 128, 0.14));
+  border-color: var(--of-border-strong, var(--of-border));
+}
+
+.of-sd-lang-item.is-active {
+  border-color: rgba(41, 98, 255, 0.45);
+  background: rgba(41, 98, 255, 0.11);
+}
+
+.of-sd-lang-item-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.of-sd-lang-native {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--of-text);
+}
+
+.of-sd-lang-item.is-active .of-sd-lang-native {
+  color: var(--of-accent, #2962ff);
+}
+
+.of-sd-lang-sub {
+  font-size: 11px;
+  line-height: 1.15;
+  color: var(--of-text-muted);
+}
+
+.of-sd-lang-check {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--of-accent, #2962ff);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity var(--ap-dur-fast) var(--ap-ease);
+}
+
+.of-sd-lang-item.is-active .of-sd-lang-check {
+  opacity: 1;
 }
 
 @media (max-width: 1319px) {

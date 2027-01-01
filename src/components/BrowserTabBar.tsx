@@ -11,6 +11,7 @@ import {
   type SyncGroupOptions,
   type SyncGroupsConfig,
 } from '../chart/multiWindowSync';
+import { t, tf, useLocale } from '../i18n';
 
 export interface BrowserTabBarProps {
   tabs: WorkspaceTab[];
@@ -29,11 +30,11 @@ export interface BrowserTabBarProps {
   onSetSyncOption: (group: SyncColorGroup, key: keyof SyncGroupOptions, value: boolean) => void;
 }
 
-const SYNC_TOGGLE_ITEMS: ReadonlyArray<{ key: keyof SyncGroupOptions; label: string }> = [
-  { key: 'crosshair', label: '十字线同步' },
-  { key: 'symbol', label: '品种同步' },
-  { key: 'timeframe', label: '周期同步' },
-  { key: 'viewport', label: '时间平移缩放' },
+const SYNC_TOGGLE_ITEMS: ReadonlyArray<{ key: keyof SyncGroupOptions; labelZh: string; labelEn: string }> = [
+  { key: 'crosshair', labelZh: '十字线同步', labelEn: 'Crosshair' },
+  { key: 'symbol', labelZh: '品种同步', labelEn: 'Symbol' },
+  { key: 'timeframe', labelZh: '周期同步', labelEn: 'Timeframe' },
+  { key: 'viewport', labelZh: '时间平移缩放', labelEn: 'Time Range' },
 ];
 
 interface ContextMenuState {
@@ -68,14 +69,14 @@ function formatTabDisplay(tab: WorkspaceTab): { label: string; autoLabel: string
     return {
       label: custom,
       autoLabel,
-      tooltip: `${custom} (${autoLabel}) · 双击重命名`,
+      tooltip: `${custom} (${autoLabel}) · ${t('双击重命名', 'Double-click to rename')}`,
       isCustom: true,
     };
   }
   return {
     label: autoLabel,
     autoLabel,
-    tooltip: `${autoLabel} · 双击重命名`,
+    tooltip: `${autoLabel} · ${t('双击重命名', 'Double-click to rename')}`,
     isCustom: false,
   };
 }
@@ -96,6 +97,7 @@ export function BrowserTabBar({
   onSetTabSyncGroup,
   onSetSyncOption,
 }: BrowserTabBarProps) {
+  useLocale();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
@@ -206,7 +208,7 @@ export function BrowserTabBar({
       <div
         className={`of-browser-tabbar of-ws-strip${hidden ? ' is-hidden' : ''}`}
         role="tablist"
-        aria-label="标签页栏"
+        aria-label={t('标签页栏', 'Workspace tabs')}
         data-testid="browser-tabbar"
       >
         <div
@@ -285,7 +287,7 @@ export function BrowserTabBar({
                     data-testid="browser-tab-rename-input"
                     maxLength={32}
                     value={editingName}
-                    placeholder="留空显示品种·周期"
+                    placeholder={t('留空显示品种·周期', 'Blank = Symbol · TF')}
                     onClick={(e) => e.stopPropagation()}
                     onDoubleClick={(e) => e.stopPropagation()}
                     onChange={(e) => setEditingName(e.target.value)}
@@ -312,8 +314,8 @@ export function BrowserTabBar({
                       className="of-browser-tab-icon-btn of-browser-tab-popout"
                       data-testid={`browser-tab-popout-${tab.id}`}
                       data-gz-no-drag="1"
-                      title="在独立窗口打开（适配多屏）"
-                      aria-label="在独立窗口打开"
+                      title={t('在独立窗口打开（适配多屏）', 'Open in new window (multi-monitor)')}
+                      aria-label={t('在独立窗口打开', 'Open in new window')}
                       onClick={(e) => {
                         e.stopPropagation();
                         onOpenTabInNewWindow(tab.id);
@@ -327,8 +329,8 @@ export function BrowserTabBar({
                         className="of-browser-tab-icon-btn of-browser-tab-close"
                         data-testid={`browser-tab-close-${tab.id}`}
                         data-gz-no-drag="1"
-                        title="关闭标签页"
-                        aria-label="关闭标签页"
+                        title={t('关闭标签页', 'Close tab')}
+                        aria-label={t('关闭标签页', 'Close tab')}
                         onClick={(e) => {
                           e.stopPropagation();
                           onCloseTab(tab.id);
@@ -350,8 +352,8 @@ export function BrowserTabBar({
             className="of-browser-tabbar-btn"
             data-testid="tabbar-add-btn"
             data-gz-no-drag="1"
-            title="新建标签页"
-            aria-label="新建标签页"
+            title={t('新建标签页', 'New tab')}
+            aria-label={t('新建标签页', 'New tab')}
             onClick={onAddTab}
           >
             <Plus size={15} />
@@ -361,8 +363,8 @@ export function BrowserTabBar({
             className="of-browser-tabbar-btn"
             data-testid="tabbar-new-window-btn"
             data-gz-no-drag="1"
-            title="新建独立窗口（适配多屏幕）"
-            aria-label="新建独立窗口"
+            title={t('新建独立窗口（适配多屏幕）', 'New window (multi-monitor)')}
+            aria-label={t('新建独立窗口', 'New window')}
             onClick={onOpenNewWindow}
           >
             <AppWindow size={14} />
@@ -396,7 +398,7 @@ export function BrowserTabBar({
             }}
           >
             <ExternalLink size={13} />
-            <span>在新窗口中打开</span>
+            <span>{t('在新窗口中打开', 'Open in New Window')}</span>
           </button>
           <button
             type="button"
@@ -410,7 +412,7 @@ export function BrowserTabBar({
             }}
           >
             <Copy size={13} />
-            <span>复制标签页</span>
+            <span>{t('复制标签页', 'Duplicate Tab')}</span>
           </button>
           <button
             type="button"
@@ -420,7 +422,7 @@ export function BrowserTabBar({
             onClick={() => startRename(ctxTab)}
           >
             <Pencil size={13} />
-            <span>重命名</span>
+            <span>{t('重命名', 'Rename')}</span>
           </button>
           <div className="of-tab-ctx-divider" />
           <button
@@ -437,7 +439,7 @@ export function BrowserTabBar({
             }}
           >
             <X size={13} />
-            <span>关闭标签页</span>
+            <span>{t('关闭标签页', 'Close Tab')}</span>
           </button>
 
           <div className="of-tab-ctx-divider" />
@@ -448,7 +450,7 @@ export function BrowserTabBar({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="of-tab-ctx-sync-header">
-              <span>多屏联动</span>
+              <span>{t('多屏联动', 'Window Sync')}</span>
               {ctxGroupMeta ? (
                 <span
                   className="of-tab-ctx-sync-badge"
@@ -458,22 +460,22 @@ export function BrowserTabBar({
                     color: ctxGroupMeta.color,
                   }}
                 >
-                  {ctxGroupMeta.label} · {Math.max(1, ctxPeerCount)}窗
+                  {t(ctxGroupMeta.label, ctxGroupMeta.labelEn)} · {tf('{n}窗', '{n} win', { n: Math.max(1, ctxPeerCount) })}
                 </span>
               ) : (
                 <span className="of-tab-ctx-sync-badge muted" data-testid="tab-ctx-sync-status">
-                  未启用
+                  {t('未启用', 'Off')}
                 </span>
               )}
             </div>
 
-            <div className="of-tab-ctx-sync-colors" role="group" aria-label="联动颜色分组">
+            <div className="of-tab-ctx-sync-colors" role="group" aria-label={t('联动颜色分组', 'Sync color group')}>
               <button
                 type="button"
                 className={`of-tab-ctx-color-btn none${ctxGroup === 'none' ? ' active' : ''}`}
                 data-testid="tab-ctx-sync-group-none"
-                title="关闭联动"
-                aria-label="关闭联动"
+                title={t('关闭联动', 'Disable sync')}
+                aria-label={t('关闭联动', 'Disable sync')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSetTabSyncGroup(ctxTab.id, 'none');
@@ -487,8 +489,8 @@ export function BrowserTabBar({
                   type="button"
                   className={`of-tab-ctx-color-btn${ctxGroup === g.id ? ' active' : ''}`}
                   data-testid={`tab-ctx-sync-group-${g.id}`}
-                  title={g.label}
-                  aria-label={g.label}
+                  title={t(g.label, g.labelEn)}
+                  aria-label={t(g.label, g.labelEn)}
                   style={{ ['--sync-color' as string]: g.color }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -501,7 +503,7 @@ export function BrowserTabBar({
             </div>
 
             <div className={`of-tab-ctx-sync-toggles${ctxGroup === 'none' ? ' muted' : ''}`}>
-              {SYNC_TOGGLE_ITEMS.map(({ key, label }) => {
+              {SYNC_TOGGLE_ITEMS.map(({ key, labelZh, labelEn }) => {
                 const checked = Boolean(ctxOptions[key]);
                 return (
                   <button
@@ -522,7 +524,7 @@ export function BrowserTabBar({
                       }
                     }}
                   >
-                    <span className="of-tab-ctx-toggle-label">{label}</span>
+                    <span className="of-tab-ctx-toggle-label">{t(labelZh, labelEn)}</span>
                     <span
                       className={`of-tab-ctx-switch${checked ? ' on' : ''}`}
                       aria-hidden="true"

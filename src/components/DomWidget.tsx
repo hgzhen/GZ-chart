@@ -5,6 +5,7 @@ import {
   supportsDepthForSymbol,
   toFullSymbol,
 } from '../chart/marketProvider';
+import { useLocale } from '../i18n';
 
 interface DomWidgetProps {
   open: boolean;
@@ -37,6 +38,7 @@ interface TapeItem {
 }
 
 export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) {
+  const { t } = useLocale();
   const [tab, setTab] = useState<'dom' | 'tape'>('dom');
   const [quote, setQuote] = useState<TvQuote | null>(null);
   const [tape, setTape] = useState<TapeItem[]>([]);
@@ -200,16 +202,16 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
             className={`of-chip ${tab === 'dom' ? 'active' : ''}`}
             onClick={() => setTab('dom')}
           >
-            实时盘口
+            {t('实时盘口', 'Order Book')}
           </button>
           <button
             className={`of-chip ${tab === 'tape' ? 'active' : ''}`}
             onClick={() => setTab('tape')}
           >
-            逐笔跳动
+            {t('逐笔跳动', 'Tape')}
           </button>
         </div>
-        <button className="of-ws-icon-btn" onClick={onClose} title="关闭">
+        <button className="of-ws-icon-btn" onClick={onClose} title={t('关闭', 'Close')}>
           <X size={14} />
         </button>
       </div>
@@ -229,11 +231,11 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
         <span style={{ color: wsStatus === 'live' ? 'var(--of-up)' : 'var(--of-text-muted)' }}>
           {wsStatus === 'live'
             ? providerName
-              ? `● ${providerName} 实时`
-              : '● 实时行情'
+              ? `● ${providerName} ${t('实时', 'Live')}`
+              : t('● 实时行情', '● Live')
             : wsStatus === 'error'
-              ? '● 异常'
-              : '● 连接中'}
+              ? t('● 异常', '● Error')
+              : t('● 连接中', '● Connecting')}
         </span>
       </div>
 
@@ -243,9 +245,9 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
             <table className="of-table" style={{ fontSize: 11 }}>
               <thead>
                 <tr>
-                  <th>档位</th>
-                  <th style={{ textAlign: 'right' }}>价格</th>
-                  <th style={{ textAlign: 'right' }}>挂单量</th>
+                  <th>{t('档位', 'Level')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('价格', 'Price')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('挂单量', 'Size')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -253,7 +255,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
                   const level = arr.length - idx;
                   return (
                     <tr key={`ask-${level}`}>
-                      <td className="of-down" style={{ fontWeight: 600 }}>卖{level}</td>
+                      <td className="of-down" style={{ fontWeight: 600 }}>{t('卖', 'A')}{level}</td>
                       <td className="of-mono of-down" style={{ textAlign: 'right' }}>
                         {Number.isFinite(p) ? p.toLocaleString('en-US', { maximumFractionDigits: 5 }) : '--'}
                       </td>
@@ -265,7 +267,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
                 })}
 
                 <tr style={{ background: 'var(--of-accent-soft)' }}>
-                  <td style={{ fontWeight: 700, color: 'var(--of-text-strong)' }}>最新 / 点差</td>
+                  <td style={{ fontWeight: 700, color: 'var(--of-text-strong)' }}>{t('最新 / 点差', 'Last / Spread')}</td>
                   <td className="of-mono" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--of-text-strong)' }}>
                     {displayLast != null ? displayLast.toLocaleString('en-US', { maximumFractionDigits: 5 }) : '--'}
                   </td>
@@ -276,7 +278,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
 
                 {(quote?.bids?.length ? quote.bids.slice(0, 5) : bid != null ? [[bid, quote?.bid_size ?? 0] as [number, number]] : [[Number.NaN, 0] as [number, number]]).map(([p, qty], idx) => (
                   <tr key={`bid-${idx + 1}`}>
-                    <td className="of-up" style={{ fontWeight: 600 }}>买{idx + 1}</td>
+                    <td className="of-up" style={{ fontWeight: 600 }}>{t('买', 'B')}{idx + 1}</td>
                     <td className="of-mono of-up" style={{ textAlign: 'right' }}>
                       {Number.isFinite(p) ? p.toLocaleString('en-US', { maximumFractionDigits: 5 }) : '--'}
                     </td>
@@ -291,7 +293,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
             <table className="of-table" style={{ fontSize: 11 }}>
               <tbody>
                 <tr>
-                  <td style={{ color: 'var(--of-text-muted)' }}>今日涨跌</td>
+                  <td style={{ color: 'var(--of-text-muted)' }}>{t('今日涨跌', 'Daily Change')}</td>
                   <td
                     className={`of-mono ${
                       quote?.chp == null ? '' : quote.chp >= 0 ? 'of-up' : 'of-down'
@@ -304,7 +306,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
                   </td>
                 </tr>
                 <tr>
-                  <td style={{ color: 'var(--of-text-muted)' }}>日内最高</td>
+                  <td style={{ color: 'var(--of-text-muted)' }}>{t('日内最高', 'Day High')}</td>
                   <td className="of-mono" style={{ textAlign: 'right' }}>
                     {quote?.high_price != null
                       ? quote.high_price.toLocaleString('en-US', { maximumFractionDigits: 5 })
@@ -312,7 +314,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
                   </td>
                 </tr>
                 <tr>
-                  <td style={{ color: 'var(--of-text-muted)' }}>日内最低</td>
+                  <td style={{ color: 'var(--of-text-muted)' }}>{t('日内最低', 'Day Low')}</td>
                   <td className="of-mono" style={{ textAlign: 'right' }}>
                     {quote?.low_price != null
                       ? quote.low_price.toLocaleString('en-US', { maximumFractionDigits: 5 })
@@ -320,7 +322,7 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
                   </td>
                 </tr>
                 <tr>
-                  <td style={{ color: 'var(--of-text-muted)' }}>当日成交量</td>
+                  <td style={{ color: 'var(--of-text-muted)' }}>{t('当日成交量', 'Day Volume')}</td>
                   <td className="of-mono" style={{ textAlign: 'right' }}>
                     {quote?.volume != null ? quote.volume.toLocaleString('en-US') : '--'}
                   </td>
@@ -332,27 +334,29 @@ export function DomWidget({ open, symbol, lastPrice, onClose }: DomWidgetProps) 
           <table className="of-table" style={{ fontSize: 11 }}>
             <thead>
               <tr>
-                <th>时间 (UTC)</th>
-                <th style={{ textAlign: 'right' }}>最新价</th>
-                <th style={{ textAlign: 'right' }}>变动</th>
+                <th>{t('时间 (UTC)', 'Time (UTC)')}</th>
+                <th style={{ textAlign: 'right' }}>{t('最新价', 'Price')}</th>
+                <th style={{ textAlign: 'right' }}>{t('变动', 'Delta')}</th>
               </tr>
             </thead>
             <tbody>
-              {tape.map((t) => (
-                <tr key={t.id}>
-                  <td className="of-mono" style={{ color: 'var(--of-text-muted)' }}>{t.time}</td>
-                  <td className={`of-mono ${t.side === 'buy' ? 'of-up' : 'of-down'}`} style={{ textAlign: 'right' }}>
-                    {t.price.toLocaleString('en-US', { maximumFractionDigits: 5 })}
+              {tape.map((item) => (
+                <tr key={item.id}>
+                  <td className="of-mono" style={{ color: 'var(--of-text-muted)' }}>{item.time}</td>
+                  <td className={`of-mono ${item.side === 'buy' ? 'of-up' : 'of-down'}`} style={{ textAlign: 'right' }}>
+                    {item.price.toLocaleString('en-US', { maximumFractionDigits: 5 })}
                   </td>
-                  <td className={`of-mono ${t.side === 'buy' ? 'of-up' : 'of-down'}`} style={{ textAlign: 'right' }}>
-                    {t.delta === 0 ? '-' : `${t.delta > 0 ? '+' : ''}${t.delta.toFixed(spreadDigits)}`}
+                  <td className={`of-mono ${item.side === 'buy' ? 'of-up' : 'of-down'}`} style={{ textAlign: 'right' }}>
+                    {item.delta === 0 ? '-' : `${item.delta > 0 ? '+' : ''}${item.delta.toFixed(spreadDigits)}`}
                   </td>
                 </tr>
               ))}
               {tape.length === 0 && (
                 <tr>
                   <td colSpan={3} style={{ textAlign: 'center', color: 'var(--of-text-muted)', padding: 16 }}>
-                    {providerName ? `正在等待 ${providerName} 实时跳动...` : '正在等待实时报价跳动...'}
+                    {providerName
+                      ? t(`正在等待 ${providerName} 实时跳动...`, `Waiting for ${providerName} live ticks...`)
+                      : t('正在等待实时报价跳动...', 'Waiting for live ticks...')}
                   </td>
                 </tr>
               )}

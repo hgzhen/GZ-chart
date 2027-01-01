@@ -15,6 +15,7 @@ import {
   type ReplayPosition,
 } from '../chart/replayBroker';
 import { formatOverlayPrice } from '../chart/replayOverlay';
+import { useLocale } from '../i18n';
 
 interface ReplayPanelProps {
   symbol: string;
@@ -70,6 +71,7 @@ export function ReplayPanel({
   onToggleExpanded,
   onStepOne,
 }: ReplayPanelProps) {
+  const { t } = useLocale();
   const snap = useSyncExternalStore(
     (cb) => replayBroker.subscribe(cb),
     () => replayBroker.getSnapshot()
@@ -331,17 +333,17 @@ export function ReplayPanel({
   return (
     <section
       className={`of-replay-panel ${expanded ? 'expanded' : 'collapsed'}`}
-      aria-label="回放模拟交易与绩效分析"
+      aria-label={t('回放模拟交易与绩效分析', 'Replay Trading Panel')}
     >
       {/* Always-visible Summary Bar */}
       <div className="of-rp-topbar">
         <div className="of-rp-tabs" role="tablist">
           {(
             [
-              ['trade', `模拟交易 (${snap.positions.length})`],
-              ['analytics', '绩效分析'],
-              ['history', `交易记录 (${snap.closedTrades.length})`],
-              ['settings', '账户设置'],
+              ['trade', `${t('模拟交易', 'Trades')} (${snap.positions.length})`],
+              ['analytics', t('绩效分析', 'Analytics')],
+              ['history', `${t('交易记录', 'History')} (${snap.closedTrades.length})`],
+              ['settings', t('账户设置', 'Account')],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -362,29 +364,29 @@ export function ReplayPanel({
 
         <div className="of-rp-kpis of-mono">
           <div className="of-rp-kpi">
-            <span>权益</span>
+            <span>{t('权益', 'Equity')}</span>
             <strong>{formatMoney(analytics.equity)}</strong>
           </div>
           <div className="of-rp-kpi">
-            <span>已实现</span>
+            <span>{t('已实现', 'Realized')}</span>
             <strong className={analytics.netPnl >= 0 ? 'of-up' : 'of-down'}>
               {formatMoney(analytics.netPnl, true)} ({formatPct(analytics.netPnlPct, true)})
             </strong>
           </div>
           <div className="of-rp-kpi">
-            <span>浮盈</span>
+            <span>{t('浮盈', 'uPnL')}</span>
             <strong className={analytics.unrealizedPnl >= 0 ? 'of-up' : 'of-down'}>
               {formatMoney(analytics.unrealizedPnl, true)}
             </strong>
           </div>
           <div className="of-rp-kpi">
-            <span>胜率</span>
+            <span>{t('胜率', 'Win%')}</span>
             <strong>
               {analytics.wins + analytics.losses > 0 ? `${analytics.winRatePct.toFixed(1)}%` : '--'}
             </strong>
           </div>
           <div className="of-rp-kpi">
-            <span>盈亏比</span>
+            <span>{t('盈亏比', 'Payoff')}</span>
             <strong>{formatRatio(analytics.payoffRatio)}</strong>
           </div>
           <div className="of-rp-kpi">
@@ -392,7 +394,7 @@ export function ReplayPanel({
             <strong>{formatRatio(analytics.profitFactor)}</strong>
           </div>
           <div className="of-rp-kpi">
-            <span>最大回撤</span>
+            <span>{t('最大回撤', 'Max DD')}</span>
             <strong className={analytics.maxDrawdownPct > 0 ? 'of-down' : ''}>
               {analytics.maxDrawdownPct > 0 ? `-${analytics.maxDrawdownPct.toFixed(2)}%` : '0.00%'}
             </strong>
@@ -403,7 +405,7 @@ export function ReplayPanel({
           type="button"
           className="of-ws-icon-btn"
           onClick={onToggleExpanded}
-          title={expanded ? '收起模拟交易面板' : '展开模拟交易面板'}
+          title={expanded ? t('收起模拟交易面板', 'Collapse panel') : t('展开模拟交易面板', 'Expand panel')}
         >
           {expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
         </button>
@@ -419,7 +421,7 @@ export function ReplayPanel({
                 <div className="of-rp-ticket-head">
                   <span className="of-rp-symbol">{normSym || '--'}</span>
                   <span className="of-mono of-rp-mark">
-                    当前价 {markPrice > 0 ? formatOverlayPrice(markPrice) : '--'}
+                    {t('当前价', 'Mark')} {markPrice > 0 ? formatOverlayPrice(markPrice) : '--'}
                   </span>
                 </div>
 

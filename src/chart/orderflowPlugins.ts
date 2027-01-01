@@ -16,6 +16,7 @@ import { registerJumpHighlightLayer } from './jumpHighlightOverlay';
 import { paperDisplaySettings } from './paperDisplaySettings';
 import { registerReplayOverlayLayer } from './replayOverlay';
 import { toFullSymbol, marketPriceBus } from './marketProvider';
+import { t, tf } from '../i18n';
 
 let registered = false;
 let orderflowReplayActive = false;
@@ -109,17 +110,19 @@ export function registerOrderflowPlugins() {
   // 1. Footprint Chart Type
   registerChartType({
     id: 'footprint',
-    label: '足迹图 (Footprint)',
+    get label() {
+      return t('足迹图 (Footprint)', 'Footprint');
+    },
     basePainting: 'none',
     supports: (facts) => facts.ohlc !== false,
     settings: {
-      title: '足迹图 (Footprint)',
+      title: 'Footprint',
       placement: 'after-symbol',
       rows: [
         {
           kind: 'number',
           key: 'rowsPerBar',
-          label: '每根K线档位数',
+          label: 'Rows / Bar',
           defval: 14,
           min: 6,
           max: 32,
@@ -128,13 +131,13 @@ export function registerOrderflowPlugins() {
         {
           kind: 'toggle',
           key: 'showPoc',
-          label: '显示 POC 控制点圆点',
+          label: 'Show POC Dot',
           defval: true,
         },
         {
           kind: 'toggle',
           key: 'showDeltaBg',
-          label: '显示买卖失衡底色',
+          label: 'Show Imbalance Tint',
           defval: true,
         },
       ],
@@ -407,7 +410,9 @@ export function registerOrderflowPlugins() {
     icon: 'gear',
     iconOnly: true,
     order: -10,
-    label: '图表设置',
+    get label() {
+      return t('图表设置', 'Chart Settings');
+    },
     run: (ctx) => {
       ctx.chart?.renderer?.openSettings?.();
     },
@@ -431,7 +436,11 @@ export function registerOrderflowPlugins() {
       const resolved = resolveAlertContextTarget(ctx);
       if (!resolved) return false;
       lastMenuTarget = { symbol: resolved.symbol, price: resolved.price };
-      dynamicAlertLabel = `以 ${formatAlertPrice(resolved.price)} 在 ${resolved.display} 上添加警报...`;
+      dynamicAlertLabel = tf(
+        '以 {price} 在 {symbol} 上添加警报...',
+        'Add alert on {symbol} at {price}...',
+        { price: formatAlertPrice(resolved.price), symbol: resolved.display }
+      );
       return true;
     },
     run: (ctx) => {
@@ -456,7 +465,9 @@ export function registerOrderflowPlugins() {
     target: 'context:time-axis',
     icon: 'goto-time',
     order: -50,
-    label: '跳转至指定时间... (Alt+G)',
+    get label() {
+      return t('跳转至指定时间... (Alt+G)', 'Go to Date/Time... (Alt+G)');
+    },
     run: () => {
       window.dispatchEvent(new CustomEvent('gz:open-goto-time'));
     },
@@ -467,7 +478,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'goto-time',
     order: -90,
-    label: '跳转至历史时间... (Alt+G)',
+    get label() {
+      return t('跳转至历史时间... (Alt+G)', 'Go to Date/Time... (Alt+G)');
+    },
     run: () => {
       window.dispatchEvent(new CustomEvent('gz:open-goto-time'));
     },
@@ -587,7 +600,9 @@ export function registerOrderflowPlugins() {
       const resolved = resolveAlertContextTarget(ctx);
       if (!resolved) return false;
       lastPaperMenuTarget = { symbol: resolved.symbol, price: resolved.price };
-      dynamicPaperBuyLabel = `模拟买入 @ ${formatAlertPrice(resolved.price)}`;
+      dynamicPaperBuyLabel = tf('模拟买入 @ {price}', 'Paper Buy @ {price}', {
+        price: formatAlertPrice(resolved.price),
+      });
       return true;
     },
     run: (ctx) => {
@@ -616,7 +631,9 @@ export function registerOrderflowPlugins() {
       const resolved = resolveAlertContextTarget(ctx);
       if (!resolved) return false;
       lastPaperMenuTarget = { symbol: resolved.symbol, price: resolved.price };
-      dynamicPaperSellLabel = `模拟卖出 @ ${formatAlertPrice(resolved.price)}`;
+      dynamicPaperSellLabel = tf('模拟卖出 @ {price}', 'Paper Sell @ {price}', {
+        price: formatAlertPrice(resolved.price),
+      });
       return true;
     },
     run: (ctx) => {
@@ -652,7 +669,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'gear',
     order: -120,
-    label: '绘图设置…',
+    get label() {
+      return t('绘图设置…', 'Drawing Settings…');
+    },
     when: (ctx) => {
       const hovered = resolveHoveredDrawingDoc(ctx);
       lastHoveredContextDrawingId = hovered ? hovered.id : null;
@@ -687,7 +706,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'clone',
     order: -115,
-    label: '克隆绘图',
+    get label() {
+      return t('克隆绘图', 'Clone Drawing');
+    },
     when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
     run: (ctx) => {
       const d = resolveContextActionDrawing(ctx);
@@ -700,7 +721,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'bring-front',
     order: -110,
-    label: '置于顶层',
+    get label() {
+      return t('置于顶层', 'Bring to Front');
+    },
     when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
     run: (ctx) => {
       const d = resolveContextActionDrawing(ctx);
@@ -716,7 +739,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'send-back',
     order: -105,
-    label: '置于底层',
+    get label() {
+      return t('置于底层', 'Send to Back');
+    },
     when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
     run: (ctx) => {
       const d = resolveContextActionDrawing(ctx);
@@ -732,7 +757,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'gz-hide-doc',
     order: -100,
-    label: '隐藏绘图',
+    get label() {
+      return t('隐藏绘图', 'Hide Drawing');
+    },
     when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
     run: (ctx) => {
       const d = resolveContextActionDrawing(ctx);
@@ -754,7 +781,9 @@ export function registerOrderflowPlugins() {
     when: (ctx) => {
       const d = resolveHoveredDrawingDoc(ctx);
       if (!d) return false;
-      dynamicLockLabel = d.locked ? '解锁绘图' : '锁定绘图';
+      dynamicLockLabel = d.locked
+        ? t('解锁绘图', 'Unlock Drawing')
+        : t('锁定绘图', 'Lock Drawing');
       return true;
     },
     run: (ctx) => {
@@ -771,7 +800,9 @@ export function registerOrderflowPlugins() {
     target: 'context:body',
     icon: 'trash',
     order: -75,
-    label: '删除绘图',
+    get label() {
+      return t('删除绘图', 'Delete Drawing');
+    },
     when: (ctx) => resolveHoveredDrawingDoc(ctx) != null,
     run: (ctx) => {
       const d = resolveContextActionDrawing(ctx);
@@ -792,8 +823,8 @@ export function registerOrderflowPlugins() {
       if (targets.length === 0) return false;
       dynamicCopyLabel =
         targets.length > 1
-          ? `复制 ${targets.length} 个绘图 (Ctrl+C)`
-          : '复制绘图 (Ctrl+C)';
+          ? tf('复制 {n} 个绘图 (Ctrl+C)', 'Copy {n} drawings (Ctrl+C)', { n: targets.length })
+          : t('复制绘图 (Ctrl+C)', 'Copy Drawing (Ctrl+C)');
       return true;
     },
     run: (ctx) => {
@@ -825,8 +856,8 @@ export function registerOrderflowPlugins() {
         : null;
       dynamicPasteLabel =
         entry.drawings.length > 1
-          ? `粘贴 ${entry.drawings.length} 个绘图 (Ctrl+V)`
-          : '粘贴绘图 (Ctrl+V)';
+          ? tf('粘贴 {n} 个绘图 (Ctrl+V)', 'Paste {n} drawings (Ctrl+V)', { n: entry.drawings.length })
+          : t('粘贴绘图 (Ctrl+V)', 'Paste Drawing (Ctrl+V)');
       return true;
     },
     run: (ctx) => {
@@ -857,7 +888,9 @@ export function registerOrderflowPlugins() {
     icon: 'gz-export-csv',
     iconOnly: true,
     order: -5,
-    label: '导出图表数据 (CSV)',
+    get label() {
+      return t('导出图表数据 (CSV)', 'Export Chart Data (CSV)');
+    },
     run: () => {
       window.dispatchEvent(new CustomEvent('gz:open-export-csv'));
     },
@@ -870,7 +903,9 @@ export function registerOrderflowPlugins() {
     align: 'right',
     icon: 'camera',
     iconOnly: true,
-    label: '复制截图到剪贴板 (Shift+点击下载)',
+    get label() {
+      return t('复制截图到剪贴板 (Shift+点击下载)', 'Copy Screenshot (Shift+Click to download)');
+    },
     run: () => {
       window.dispatchEvent(
         new CustomEvent('gz:copy-screenshot', {

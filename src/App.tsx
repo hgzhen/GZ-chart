@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { getIntlLocale, useLocale, t as tr, tf as trf } from './i18n';
 import { CloudDownload, Minimize2, RotateCcw, X } from 'lucide-react';
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { VelaHost, type ActiveMarketInfo, type HostReplayState, type TopbarPortalTargets } from './chart/VelaHost';
@@ -220,6 +221,7 @@ function applyDeepLinkToTabs(
 }
 
 export function App() {
+  const { t, tf } = useLocale();
   const initialTabParam = useMemo(() => readInitialTabParam(), []);
   const initialDeepLink = useMemo(() => readInitialDeepLinkTarget(), []);
   const initialDeepLinkRef = useRef<DeepLinkTarget | null>(initialDeepLink);
@@ -2348,7 +2350,11 @@ export function App() {
         setReplayNotice({
           kind: 'rate_limited',
           retryUntilMs: until,
-          text: `Binance 限频冷却中，约 ${sec}s 后恢复（已自动暂停）`,
+          text: trf(
+            '行情接口限频冷却中，约 {sec}s 后恢复（已自动暂停）',
+            'Rate limited — resuming in ~{sec}s (auto-paused)',
+            { sec }
+          ),
         });
       }
     }, 1000);
@@ -2368,7 +2374,7 @@ export function App() {
     const ws = wsRef.current;
     const chart = ws?.active?.chart;
     if (!ws || !chart) {
-      return { ok: false, error: '图表尚未初始化完成，请稍后重试。' };
+      return { ok: false, error: tr('图表尚未初始化完成，请稍后重试。', 'Chart is still initializing, please try again.') };
     }
 
     const compat = preparePineSource(rawSource);
@@ -2381,7 +2387,7 @@ export function App() {
           refreshScriptIndicators();
           return {
             ok: false,
-            error: res.error?.message || '更新脚本失败',
+            error: res.error?.message || tr('更新脚本失败', 'Failed to update script'),
             notes: compat.notes,
           };
         }
@@ -2401,7 +2407,7 @@ export function App() {
           title: resolvedTitle,
           handleId: existing.id,
           notes: compat.notes,
-          stats: '已热更新',
+          stats: tr('已热更新', 'Hot-updated'),
         };
       }
     }
@@ -2411,7 +2417,7 @@ export function App() {
       refreshScriptIndicators();
       return {
         ok: false,
-        error: res.error?.message || 'Pine 脚本编译/运行失败',
+        error: res.error?.message || tr('Pine 脚本编译/运行失败', 'Pine script compile/run failed'),
         notes: compat.notes,
       };
     }
@@ -2852,8 +2858,9 @@ export function App() {
           <div className="of-sync-banner-left">
             <CloudDownload size={14} />
             <span>
-              检测到另一台设备更新了工作区布局（
-              {new Date(remoteNewerInfo.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })}）
+              {t('检测到另一台设备更新了工作区布局（', 'Workspace updated on another device (')}
+              {new Date(remoteNewerInfo.updatedAt).toLocaleTimeString(getIntlLocale(), { hour12: false })}
+              {t('）', ')')}
             </span>
           </div>
           <div className="of-sync-banner-actions">
@@ -2865,7 +2872,7 @@ export function App() {
                 void pullFromCloudNow({ forceApply: true });
               }}
             >
-              一键拉取最新
+              {t('一键拉取最新', 'Pull Latest')}
             </button>
             <button
               type="button"
@@ -2874,7 +2881,7 @@ export function App() {
                 setRemoteNewerInfo(null);
                 setSyncStatus('synced');
               }}
-              aria-label="忽略提示"
+              aria-label={t('忽略提示', 'Dismiss')}
             >
               <X size={13} />
             </button>
@@ -3077,10 +3084,10 @@ export function App() {
           type="button"
           className="of-fs-exit-btn"
           onClick={exitFullscreen}
-          title="退出全屏 (Shift+F)"
+          title={t('退出全屏 (Shift+F)', 'Exit Fullscreen (Shift+F)')}
         >
           <Minimize2 size={14} />
-          <span>退出全屏</span>
+          <span>{t('退出全屏', 'Exit Fullscreen')}</span>
           <span className="of-kbd">Shift+F</span>
         </button>
       )}
@@ -3098,7 +3105,7 @@ export function App() {
         onJumpBrowse={async (targetMs, resolvedTimeZone) => {
           const mgr = historicalJumpRef.current;
           if (!mgr) {
-            return { ok: false, error: '图表尚未初始化完成，请稍后重试' };
+            return { ok: false, error: t('图表尚未初始化完成，请稍后重试', 'Chart is still initializing, please try again') };
           }
           if (replayOpen) {
             await exitReplayMode();
@@ -3183,7 +3190,7 @@ export function App() {
                 data-testid="sync-toast-switch"
                 onClick={handleSwitchToCloudView}
               >
-                切过去查看
+                {t('切过去查看', 'Switch & View')}
               </button>
             )}
             {syncToast.canUndo && (
@@ -3196,14 +3203,14 @@ export function App() {
                 }}
               >
                 <RotateCcw size={12} />
-                <span>撤销</span>
+                <span>{t('撤销', 'Undo')}</span>
               </button>
             )}
             <button
               type="button"
               className="of-sync-toast-close"
               onClick={() => setSyncToast(null)}
-              aria-label="关闭同步提示"
+              aria-label={t('关闭同步提示', 'Close sync toast')}
             >
               <X size={13} />
             </button>
@@ -3216,11 +3223,10 @@ export function App() {
         return (
           <div className="of-tab-undo-toast" role="status" data-testid="tab-undo-toast">
             <span>
-              已关闭标签页「
-              {topUndo.tab.name.trim() ||
-                topUndo.tab.symbol.split(':').pop() ||
-                '图表'}
-              」{closedTabUndoStack.length > 1 ? `（待撤销 ${closedTabUndoStack.length} 个）` : ''}
+              {tf('已关闭标签页「{name}」', 'Closed tab "{name}"', {
+                name: topUndo.tab.name.trim() || topUndo.tab.symbol.split(':').pop() || 'Chart',
+              })}
+              {closedTabUndoStack.length > 1 ? tf('（待撤销 {n} 个）', ' ({n} more)', { n: closedTabUndoStack.length }) : ''}
             </span>
             <button
               type="button"
@@ -3228,12 +3234,12 @@ export function App() {
               data-testid="tab-undo-btn"
               onClick={handleUndoCloseTab}
             >
-              撤销
+              {t('撤销', 'Undo')}
             </button>
             <button
               type="button"
               className="of-tab-undo-close"
-              aria-label="关闭提示"
+              aria-label={t('关闭提示', 'Close toast')}
               onClick={() => finalizeClosedTabCleanup(topUndo.tab.id)}
             >
               <X size={12} />

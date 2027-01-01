@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { TopbarPortalTargets } from '../chart/VelaHost';
 import type { SyncGroupId } from '../chart/multiWindowSync';
+import { useLocale } from '../i18n';
 
 export interface WorkspaceTab {
   id: string;
@@ -53,10 +54,11 @@ export function WorkspaceTabStrip({
   onTogglePaper,
   onOpenGoToTime,
 }: WorkspaceTabStripProps) {
+  const { t } = useLocale();
   return (
     <div
       className={`of-chart-topbar of-unified-topbar${hidden ? ' is-hidden' : ''}`}
-      aria-label="顶部工具栏"
+      aria-label={t('顶部工具栏', 'Top toolbar')}
     >
       <div className="of-chart-topbar-left">
         {authSlot}
@@ -76,10 +78,10 @@ export function WorkspaceTabStrip({
               type="button"
               className={`of-chip ${replayOpen ? 'active' : ''}`}
               onClick={onToggleReplay}
-              title="K线回放与模拟交易验证系统"
+              title={t('K线回放与模拟交易验证系统', 'Bar Replay & strategy testing')}
             >
               <Rewind size={15} />
-              <span className="of-tb-action-label">{replayOpen ? '回放 ✓' : '回放'}</span>
+              <span className="of-tb-action-label">{replayOpen ? t('回放 ✓', 'Replay ✓') : t('回放', 'Replay')}</span>
             </button>
 
             <button
@@ -89,10 +91,13 @@ export function WorkspaceTabStrip({
                 paperPositionCount > 0 ? (paperUnrealizedPnl >= 0 ? 'has-pos-up' : 'has-pos-down') : ''
               }`}
               onClick={onTogglePaper}
-              title="虚拟账户实时模拟交易面板（支持多品种后台撮合、杠杆与滑点设置）"
+              title={t(
+                '虚拟账户实时模拟交易面板（支持多品种后台撮合、杠杆与滑点设置）',
+                'Real-time paper trading panel (multi-symbol matching, leverage & slippage)'
+              )}
             >
               <CandlestickChart size={15} />
-              <span className="of-tb-action-label">模拟交易</span>
+              <span className="of-tb-action-label">{t('模拟交易', 'Paper Trading')}</span>
               {paperPositionCount > 0 && (
                 <span className="of-tb-pos-count">({paperPositionCount})</span>
               )}
@@ -102,10 +107,10 @@ export function WorkspaceTabStrip({
               type="button"
               className={`of-chip ${historicalActive ? 'active' : ''}`}
               onClick={onOpenGoToTime}
-              title="跳转至指定历史时间 K 线，精确到分钟 (Alt+G)"
+              title={t('跳转至指定历史时间 K 线，精确到分钟 (Alt+G)', 'Go to historical date/time (Alt+G)')}
             >
               <CalendarClock size={15} />
-              <span className="of-tb-action-label">跳转时间</span>
+              <span className="of-tb-action-label">{t('跳转时间', 'Go to Time')}</span>
             </button>
           </>,
           topbarPortals.leftActionsEl
@@ -117,8 +122,8 @@ export function WorkspaceTabStrip({
             type="button"
             className="vela-widget-tool of-tb-theme-btn"
             onClick={onToggleTheme}
-            title={theme === 'dark' ? '切换亮色主题' : '切换暗色主题'}
-            aria-label={theme === 'dark' ? '切换亮色主题' : '切换暗色主题'}
+            title={theme === 'dark' ? t('切换亮色主题', 'Switch to light theme') : t('切换暗色主题', 'Switch to dark theme')}
+            aria-label={theme === 'dark' ? t('切换亮色主题', 'Switch to light theme') : t('切换暗色主题', 'Switch to dark theme')}
           >
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>,

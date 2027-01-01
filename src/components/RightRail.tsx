@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
   TableProperties,
 } from 'lucide-react';
+import { useLocale } from '../i18n';
 
 export type SidePanelId =
   | 'watchlist'
@@ -35,17 +36,18 @@ export function RightRail({
   onToggleDom,
   onTriggerVelaPanel,
 }: RightRailProps) {
+  const { t } = useLocale();
   const items: Array<{ id: Exclude<SidePanelId, null>; label: string; icon: React.ReactNode }> = [
-    { id: 'watchlist', label: '自选列表 (Watchlist)', icon: <List size={20} /> },
-    { id: 'screener', label: '筛选器 (Screener)', icon: <Filter size={20} /> },
-    { id: 'options', label: '期权筛选器 (Options)', icon: <SlidersHorizontal size={20} /> },
-    { id: 'calendar', label: '经济日历 (Economic Calendar)', icon: <Calendar size={20} /> },
-    { id: 'pine', label: 'Pine 编辑器 (Monkey v6)', icon: <Code2 size={20} /> },
-    { id: 'explore', label: '探索 (Explore Orderflow)', icon: <Compass size={20} /> },
+    { id: 'watchlist', label: t('自选列表 (Watchlist)', 'Watchlist'), icon: <List size={20} /> },
+    { id: 'screener', label: t('筛选器 (Screener)', 'Screener'), icon: <Filter size={20} /> },
+    { id: 'options', label: t('期权筛选器 (Options)', 'Options Screener'), icon: <SlidersHorizontal size={20} /> },
+    { id: 'calendar', label: t('经济日历 (Economic Calendar)', 'Economic Calendar'), icon: <Calendar size={20} /> },
+    { id: 'pine', label: t('Pine 编辑器 (Monkey v6)', 'Pine Editor'), icon: <Code2 size={20} /> },
+    { id: 'explore', label: t('探索 (Explore Orderflow)', 'Explore Orderflow'), icon: <Compass size={20} /> },
   ];
 
   return (
-    <aside className="of-rail" role="toolbar" aria-label="右侧工具栏">
+    <aside className="of-rail" role="toolbar" aria-label={t('右侧工具栏', 'Right toolbar')}>
       {items.map((item) => (
         <button
           key={item.id}
@@ -61,7 +63,7 @@ export function RightRail({
 
       <button
         className={`of-rail-btn ${showDom ? 'active' : ''}`}
-        title="盘口梯子 (DOM Price Ladder)"
+        title={t('盘口梯子 (DOM Price Ladder)', 'DOM Price Ladder')}
         onClick={onToggleDom}
       >
         <TableProperties size={20} />
@@ -70,7 +72,7 @@ export function RightRail({
       <button
         className={`of-rail-btn ${activePanel === 'alerts' ? 'active' : ''}`}
         data-testid="rail-alerts-btn"
-        title="警报中心 (Alerts)"
+        title={t('警报中心 (Alerts)', 'Alerts')}
         onClick={() => onTogglePanel('alerts')}
       >
         <Bell size={20} />
@@ -78,7 +80,7 @@ export function RightRail({
 
       <button
         className="of-rail-btn"
-        title="对象树 (Object Tree)"
+        title={t('对象树 (Object Tree)', 'Object Tree')}
         onClick={() => onTriggerVelaPanel('objectTree')}
       >
         <Layers size={20} />

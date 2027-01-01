@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Bell, Check, ChevronDown, List, Moon, Sun } from 'lucide-react';
 import type { SidePanelId } from './RightRail';
 import type { WorkspaceTab } from './WorkspaceTabStrip';
+import { useLocale } from '../i18n';
 
 export interface MobileHeaderBarProps {
   symbol: string;
@@ -62,6 +63,7 @@ export function MobileHeaderBar({
   onToggleAlerts,
   onToggleTheme,
 }: MobileHeaderBarProps) {
+  const { t } = useLocale();
   const [wsOpen, setWsOpen] = useState(false);
   const wsWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -96,7 +98,7 @@ export function MobileHeaderBar({
           className="of-mob-symbol-btn"
           data-testid="mobile-symbol-btn"
           onClick={onOpenSymbolSearch}
-          aria-label="切换品种"
+          aria-label={t('切换品种', 'Switch symbol')}
         >
           <span className="of-mob-ticker">{shortSymbol}</span>
           {priceText && <span className="of-mob-price of-mono">{priceText}</span>}
@@ -112,7 +114,7 @@ export function MobileHeaderBar({
               aria-expanded={wsOpen}
               onClick={() => setWsOpen((v) => !v)}
             >
-              <span className="of-mob-ws-name">{activeTab ? getTabLabel(activeTab) : '工作区'}</span>
+              <span className="of-mob-ws-name">{activeTab ? getTabLabel(activeTab) : t('工作区', 'Workspace')}</span>
               <ChevronDown size={12} />
             </button>
 
@@ -147,7 +149,7 @@ export function MobileHeaderBar({
           type="button"
           className={`of-mob-icon-btn${activePanel === 'watchlist' ? ' active' : ''}`}
           data-testid="mobile-watchlist-btn"
-          aria-label="自选列表"
+          aria-label={t('自选列表', 'Watchlist')}
           onClick={onToggleWatchlist}
         >
           <List size={17} />
@@ -156,7 +158,7 @@ export function MobileHeaderBar({
           type="button"
           className={`of-mob-icon-btn${activePanel === 'alerts' ? ' active' : ''}`}
           data-testid="mobile-alerts-btn"
-          aria-label="价格警报"
+          aria-label={t('价格警报', 'Alerts')}
           onClick={onToggleAlerts}
         >
           <Bell size={17} />
@@ -165,7 +167,7 @@ export function MobileHeaderBar({
           type="button"
           className="of-mob-icon-btn"
           data-testid="mobile-theme-btn"
-          aria-label={theme === 'dark' ? '切换亮色主题' : '切换暗色主题'}
+          aria-label={theme === 'dark' ? t('切换亮色主题', 'Switch to light theme') : t('切换暗色主题', 'Switch to dark theme')}
           onClick={onToggleTheme}
         >
           {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}

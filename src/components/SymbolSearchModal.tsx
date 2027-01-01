@@ -21,6 +21,7 @@ import {
   type SearchSymbolHit,
   type WatchlistItem,
 } from '../chart/watchlistStore';
+import { translateMarketLabel, useLocale } from '../i18n';
 
 export interface SymbolSearchModalProps {
   open: boolean;
@@ -87,7 +88,7 @@ function getSourceMeta(
   if (market === 'um') {
     const tab = meta.sourceTabs?.find((t) => t.id === 'futures');
     return {
-      label: tab?.label || 'Binance 合约',
+      label: translateMarketLabel(tab?.label || 'Binance 合约'),
       short: tab?.shortLabel || 'BN',
       tone: tab?.tone || 'futures',
       badgeColor: tab?.badgeColor,
@@ -96,7 +97,7 @@ function getSourceMeta(
   if (market === 'cm') {
     const tab = meta.sourceTabs?.find((t) => t.id === 'futures');
     return {
-      label: 'Binance 币本位',
+      label: translateMarketLabel('Binance 币本位'),
       short: tab?.shortLabel || 'BN',
       tone: tab?.tone || 'futures',
       badgeColor: tab?.badgeColor,
@@ -105,7 +106,7 @@ function getSourceMeta(
   if (market === 'spot') {
     const tab = meta.sourceTabs?.find((t) => t.id === 'spot');
     return {
-      label: tab?.label || 'Binance 现货',
+      label: translateMarketLabel(tab?.label || 'Binance 现货'),
       short: tab?.shortLabel || 'BN',
       tone: tab?.tone || 'spot',
       badgeColor: tab?.badgeColor,
@@ -118,7 +119,7 @@ function getSourceMeta(
         (t) => market && (t.id.toLowerCase() === market || t.marketParam?.toLowerCase() === market)
       ) ?? p.sourceTabs?.[0];
       if (tab) {
-        const label = p.exchanges.length > 2 && ex ? `${ex} · ${tab.shortLabel || p.name}` : tab.label || p.name;
+        const label = p.exchanges.length > 2 && ex ? `${ex} · ${tab.shortLabel || p.name}` : translateMarketLabel(tab.label || p.name);
         return { label, short: tab.shortLabel || p.id.slice(0, 2).toUpperCase(), tone: tab.tone || 'feed', badgeColor: tab.badgeColor };
       }
     }
@@ -126,7 +127,7 @@ function getSourceMeta(
   for (const tab of meta.sourceTabs || []) {
     if (market && (tab.id.toLowerCase() === market || tab.marketParam?.toLowerCase() === market)) {
       const p = meta.providers?.find((x) => x.id === tab.providerId);
-      const label = p && p.exchanges.length > 2 && ex ? `${ex} · ${tab.shortLabel || p.name}` : tab.label;
+      const label = p && p.exchanges.length > 2 && ex ? `${ex} · ${tab.shortLabel || p.name}` : translateMarketLabel(tab.label);
       return { label, short: tab.shortLabel || tab.id.slice(0, 2).toUpperCase(), tone: tab.tone || 'feed', badgeColor: tab.badgeColor };
     }
   }
@@ -136,7 +137,7 @@ function getSourceMeta(
       if ((p.exchanges || []).some((e) => e.toLowerCase() === exLower)) {
         const tab = p.sourceTabs?.[0];
         if (tab) {
-          const label = p.exchanges.length > 2 ? `${ex} · ${tab.shortLabel || p.name}` : tab.label || p.name;
+          const label = p.exchanges.length > 2 ? `${ex} · ${tab.shortLabel || p.name}` : translateMarketLabel(tab.label || p.name);
           return { label, short: tab.shortLabel || p.id.slice(0, 2).toUpperCase(), tone: tab.tone || 'feed', badgeColor: tab.badgeColor };
         }
       }
@@ -153,7 +154,7 @@ function getSourceMeta(
     };
   }
   return {
-    label: ex || '行情',
+    label: ex || translateMarketLabel('行情'),
     short: (ex || 'MK').slice(0, 2).toUpperCase(),
     tone: 'spot',
   };
@@ -163,8 +164,8 @@ function getSourceLabelForDropdown(
   id: MarketSourceFilter,
   sourceTabs: Array<{ id: MarketSourceFilter; label: string }>
 ): string {
-  if (id === 'all') return '全部来源';
-  return sourceTabs.find((t) => t.id === id)?.label ?? '全部来源';
+  if (id === 'all') return translateMarketLabel('全部来源');
+  return translateMarketLabel(sourceTabs.find((t) => t.id === id)?.label ?? '全部来源');
 }
 
 function getSymbolAvatarStyle(hit: SearchSymbolHit): { bg: string; label: string } {
@@ -295,6 +296,7 @@ export function SymbolSearchModal({
   onClose,
   onSelectSymbol,
 }: SymbolSearchModalProps) {
+  const { locale, t, tf } = useLocale();
   const { items: watchlistItems, hasSymbol, getItem, toggleItem } = useWatchlist();
   const [providersMeta, setProvidersMeta] = useState<ProvidersMetaPayload>(() =>
     getLoadedProvidersMeta()
@@ -459,7 +461,7 @@ export function SymbolSearchModal({
         .map(watchlistItemToSearchHit)
         .filter((hit) => hitMatchesSource(hit, source, providersMeta) && fuzzyMatchHit(hit, query));
       if (favHits.length > 0) {
-        outSections.push({ key: 'favorites', title: '收藏的代码', items: favHits });
+        outSections.push({ key: 'favorites', title: t('收藏的代码', 'Favorites'), items: favHits });
       }
     } else {
       const showRecent = !query.trim() && category === 'all';
@@ -471,7 +473,7 @@ export function SymbolSearchModal({
       );
 
       if (filteredRecent.length > 0) {
-        outSections.push({ key: 'recent', title: '最近的代码', items: filteredRecent });
+        outSections.push({ key: 'recent', title: t('最近的代码', 'Recent'), items: filteredRecent });
       }
 
       const mainItems =
@@ -484,15 +486,18 @@ export function SymbolSearchModal({
       if (mainItems.length > 0) {
         const catLabel =
           category === 'all'
-            ? '全部'
-            : getDynamicCategoriesForSource(source, providersMeta).find((c) => c.id === category)?.label ?? '全部';
+            ? t('全部', 'All')
+            : translateMarketLabel(
+                getDynamicCategoriesForSource(source, providersMeta).find((c) => c.id === category)?.label ?? '全部',
+                locale
+              );
         outSections.push({ key: 'main', title: catLabel, items: mainItems });
       }
     }
 
     const flat = outSections.flatMap((s) => s.items);
     return { sections: outSections, flatEntries: flat };
-  }, [category, watchlistItems, source, query, recentHits, hits, providersMeta]);
+  }, [category, watchlistItems, source, query, recentHits, hits, providersMeta, locale, t]);
 
   useEffect(() => {
     if (highlighted >= flatEntries.length && flatEntries.length > 0) {
@@ -557,18 +562,18 @@ export function SymbolSearchModal({
         className="tvs-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="代码搜索"
+        aria-label={t('代码搜索', 'Symbol Search')}
         data-testid="symbol-search-modal"
       >
         {/* 1. Header (NO bottom border) */}
         <div className="tvs-header">
           <div className="tvs-header-left">
             <h2 className="tvs-title">
-              {pickOverride ? '选择指标代码' : watchlistOnlyHint ? '添加自选代码' : '代码搜索'}
+              {pickOverride ? t('选择指标代码', 'Select Symbol') : watchlistOnlyHint ? t('添加自选代码', 'Add to Watchlist') : t('代码搜索', 'Symbol Search')}
             </h2>
             {targetGroupName && !pickOverride && (
               <span className="tvs-group-tag" data-testid="symsearch-target-group">
-                加入分类: {targetGroupName}
+                {tf('加入分类: {name}', 'Group: {name}', { name: targetGroupName })}
               </span>
             )}
           </div>
@@ -577,8 +582,8 @@ export function SymbolSearchModal({
             className="tvs-close-btn"
             data-testid="symbol-search-close"
             onClick={onClose}
-            aria-label="关闭搜索弹窗"
-            title="关闭 (Esc)"
+            aria-label={t('关闭搜索弹窗', 'Close search dialog')}
+            title={t('关闭 (Esc)', 'Close (Esc)')}
           >
             <X size={20} strokeWidth={1.75} />
           </button>
@@ -591,7 +596,7 @@ export function SymbolSearchModal({
             ref={inputRef}
             className="tvs-search-input"
             data-testid="symbol-search-input"
-            placeholder="搜索代码..."
+            placeholder={t('搜索代码...', 'Search symbol...')}
             spellCheck={false}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -621,8 +626,8 @@ export function SymbolSearchModal({
                 setQuery('');
                 inputRef.current?.focus();
               }}
-              title="清空搜索"
-              aria-label="清空搜索"
+              title={t('清空搜索', 'Clear search')}
+              aria-label={t('清空搜索', 'Clear search')}
             >
               <X size={14} />
             </button>
@@ -632,7 +637,7 @@ export function SymbolSearchModal({
 
         {/* 3. Filter Pills + Right Source Dropdown */}
         <div className="tvs-filters">
-          <div className="tvs-pills" role="tablist" aria-label="代码分类筛选">
+          <div className="tvs-pills" role="tablist" aria-label={t('代码分类筛选', 'Category filters')}>
             <button
               type="button"
               role="tab"
@@ -645,7 +650,7 @@ export function SymbolSearchModal({
               }}
             >
               <Star size={12} className="tvs-pill-star" />
-              <span>收藏</span>
+              <span>{t('收藏', 'Favorites')}</span>
             </button>
 
             <button
@@ -656,7 +661,7 @@ export function SymbolSearchModal({
               className={`tvs-pill ${category === 'all' ? 'active' : ''}`}
               onClick={() => setCategory('all')}
             >
-              全部
+              {t('全部', 'All')}
             </button>
 
             {visibleCategories.map((cat) => (
@@ -669,7 +674,7 @@ export function SymbolSearchModal({
                 className={`tvs-pill ${category === cat.id ? 'active' : ''}`}
                 onClick={() => setCategory(cat.id)}
               >
-                {cat.label}
+                {translateMarketLabel(cat.label, locale)}
               </button>
             ))}
           </div>
@@ -688,9 +693,9 @@ export function SymbolSearchModal({
             </button>
 
             {sourceMenuOpen && (
-              <div className="tvs-source-menu" role="listbox" aria-label="选择数据源">
+              <div className="tvs-source-menu" role="listbox" aria-label={t('选择数据源', 'Select data source')}>
                 {sourceTabs.map((tab) => {
-                  const label = tab.id === 'all' ? '全部来源' : tab.label;
+                  const label = tab.id === 'all' ? t('全部来源', 'All Sources') : translateMarketLabel(tab.label, locale);
                   const active = source === tab.id;
                   return (
                     <button
@@ -720,8 +725,8 @@ export function SymbolSearchModal({
                 <>
                   <div>
                     {query.trim()
-                      ? `收藏夹中没有匹配「${query.trim()}」的代码。`
-                      : '暂无收藏代码，点击任意代码行右侧的 ☆ 即可添加到收藏。'}
+                      ? tf('收藏夹中没有匹配「{q}」的代码。', 'No favorites match "{q}".', { q: query.trim() })
+                      : t('暂无收藏代码，点击任意代码行右侧的 ☆ 即可添加到收藏。', 'No favorites yet. Click ☆ on any row to add it.')}
                   </div>
                   <button
                     type="button"
@@ -731,12 +736,16 @@ export function SymbolSearchModal({
                       setCategory('all');
                     }}
                   >
-                    浏览全部代码
+                    {t('浏览全部代码', 'Browse All Symbols')}
                   </button>
                 </>
               ) : (
                 <>
-                  <div>没有找到匹配的代码{query.trim() ? `「${query.trim()}」` : ''}。</div>
+                  <div>
+                    {query.trim()
+                      ? tf('没有找到匹配的代码「{q}」。', 'No symbols match "{q}".', { q: query.trim() })
+                      : t('没有找到匹配的代码。', 'No matching symbols found.')}
+                  </div>
                   <button
                     type="button"
                     className="tvs-reset-btn"
@@ -746,7 +755,7 @@ export function SymbolSearchModal({
                       setCategory('all');
                     }}
                   >
-                    重置筛选条件
+                    {t('重置筛选条件', 'Reset Filters')}
                   </button>
                 </>
               )}
@@ -801,14 +810,14 @@ export function SymbolSearchModal({
                       </div>
 
                       {/* Column 2 (1fr): description strictly aligned vertically */}
-                      <div className="tvs-col-desc" title={hit.description}>
-                        {hit.description}
+                      <div className="tvs-col-desc" title={translateMarketLabel(hit.description, locale)}>
+                        {translateMarketLabel(hit.description, locale)}
                       </div>
 
                       {/* Column 3 (auto): category + source name + 20px circle + star */}
                       <div className="tvs-col-meta">
                         {hit.categoryLabel && (
-                          <span className="tvs-meta-cat">{hit.categoryLabel}</span>
+                          <span className="tvs-meta-cat">{translateMarketLabel(hit.categoryLabel, locale)}</span>
                         )}
                         <span className="tvs-meta-src">{srcMeta.label}</span>
                         <span
@@ -823,17 +832,17 @@ export function SymbolSearchModal({
                             type="button"
                             data-testid={`symsearch-watch-${tickerDisplay}`}
                             className={`tvs-star-btn ${inTargetGroup ? 'starred' : ''}`}
-                            aria-label={inTargetGroup ? '取消收藏' : '加入收藏'}
+                            aria-label={inTargetGroup ? t('取消收藏', 'Remove from favorites') : t('加入收藏', 'Add to favorites')}
                             title={
                               targetGroupId
                                 ? inTargetGroup
-                                  ? `从分类「${targetGroupName}」移出`
+                                  ? tf('从分类「{name}」移出', 'Remove from "{name}"', { name: targetGroupName ?? '' })
                                   : inWatch
-                                    ? `移动到分类「${targetGroupName}」`
-                                    : `加入自选并归入「${targetGroupName}」`
+                                    ? tf('移动到分类「{name}」', 'Move to "{name}"', { name: targetGroupName ?? '' })
+                                    : tf('加入自选并归入「{name}」', 'Add to "{name}"', { name: targetGroupName ?? '' })
                                 : inWatch
-                                  ? '取消收藏'
-                                  : '加入收藏'
+                                  ? t('取消收藏', 'Remove from favorites')
+                                  : t('加入收藏', 'Add to favorites')
                             }
                             onClick={(e) => {
                               e.stopPropagation();

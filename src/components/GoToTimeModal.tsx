@@ -7,6 +7,7 @@ import {
   wallTimeToEpochMs,
   type TimezoneChoice,
 } from '../chart/timezoneUtils';
+import { useLocale } from '../i18n';
 
 export interface GoToTimeModalProps {
   open: boolean;
@@ -23,14 +24,14 @@ export interface GoToTimeModalProps {
   onJumpReplay: (targetMs: number) => Promise<void>;
 }
 
-const RELATIVE_PRESETS: Array<{ label: string; deltaMs: number }> = [
-  { label: '-1小时', deltaMs: 3_600_000 },
-  { label: '-6小时', deltaMs: 6 * 3_600_000 },
-  { label: '-1天', deltaMs: 86_400_000 },
-  { label: '-1周', deltaMs: 7 * 86_400_000 },
-  { label: '-1月', deltaMs: 30 * 86_400_000 },
-  { label: '-3月', deltaMs: 90 * 86_400_000 },
-  { label: '-1年', deltaMs: 365 * 86_400_000 },
+const RELATIVE_PRESETS: Array<{ labelZh: string; labelEn: string; deltaMs: number }> = [
+  { labelZh: '-1小时', labelEn: '-1h', deltaMs: 3_600_000 },
+  { labelZh: '-6小时', labelEn: '-6h', deltaMs: 6 * 3_600_000 },
+  { labelZh: '-1天', labelEn: '-1d', deltaMs: 86_400_000 },
+  { labelZh: '-1周', labelEn: '-1w', deltaMs: 7 * 86_400_000 },
+  { labelZh: '-1月', labelEn: '-1M', deltaMs: 30 * 86_400_000 },
+  { labelZh: '-3月', labelEn: '-3M', deltaMs: 90 * 86_400_000 },
+  { labelZh: '-1年', labelEn: '-1Y', deltaMs: 365 * 86_400_000 },
 ];
 
 function parseDateTimeInputs(
@@ -73,6 +74,7 @@ export function GoToTimeModal({
   onJumpBrowse,
   onJumpReplay,
 }: GoToTimeModalProps) {
+  const { t } = useLocale();
   const [tzChoice, setTzChoice] = useState<TimezoneChoice>('chart');
   const [dateInput, setDateInput] = useState('');
   const [timeInput, setTimeInput] = useState('00:00');
@@ -166,17 +168,17 @@ export function GoToTimeModal({
     if (parsedTargetMs === null) return null;
     const chartWall = epochMsToWallTime(parsedTargetMs, chartTimeZone || localTimeZone);
     const utcWall = epochMsToWallTime(parsedTargetMs, 'Etc/UTC');
-    return `图表(${formatUtcOffsetLabel(chartTimeZone || localTimeZone, parsedTargetMs)}): ${chartWall.displayStr} · UTC: ${utcWall.displayStr}`;
+    return `${t('图表', 'Chart')}(${formatUtcOffsetLabel(chartTimeZone || localTimeZone, parsedTargetMs)}): ${chartWall.displayStr} · UTC: ${utcWall.displayStr}`;
   })();
 
   const executeJump = async (mode: 'browse' | 'replay') => {
     if (loading) return;
     if (parsedTargetMs === null) {
-      setErrorMsg('请输入有效的日期和分钟时间（格式 YYYY-MM-DD 与 HH:mm）');
+      setErrorMsg(t('请输入有效的日期和分钟时间（格式 YYYY-MM-DD 与 HH:mm）', 'Enter a valid date and time (YYYY-MM-DD and HH:mm)'));
       return;
     }
     if (parsedTargetMs > Date.now()) {
-      setErrorMsg('目标时间不能晚于当前实时时间');
+      setErrorMsg(t('目标时间不能晚于当前实时时间', 'Target time cannot be in the future'));
       return;
     }
 
@@ -190,12 +192,12 @@ export function GoToTimeModal({
       }
       const res = await onJumpBrowse(parsedTargetMs, resolvedZone);
       if (!res.ok) {
-        setErrorMsg(res.error || '跳转失败，未能加载该时间段 K 线');
+        setErrorMsg(res.error || t('跳转失败，未能加载该时间段 K 线', 'Failed to load candles for this timestamp'));
         return;
       }
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '跳转请求失败');
+      setErrorMsg(err instanceof Error ? err.message : t('跳转请求失败', 'Jump request failed'));
     } finally {
       setLoading(false);
     }
@@ -209,13 +211,13 @@ export function GoToTimeModal({
         className="of-modal of-goto-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="跳转至指定历史时间"
+        aria-label={t('跳转至指定历史时间', 'Go to Date/Time')}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="of-dock-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <CalendarClock size={15} color="#3b82f6" />
-            <span>跳转至指定历史时间</span>
+            <span>{t('跳转至指定历史时间', 'Go to Date/Time')}</span>
             <span className="of-kbd">Alt+G</span>
           </span>
           <button
@@ -223,7 +225,7 @@ export function GoToTimeModal({
             className="of-ws-icon-btn"
             disabled={loading}
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('关闭', 'Close')}
           >
             <X size={15} />
           </button>
@@ -238,11 +240,11 @@ export function GoToTimeModal({
         >
           <div className="of-goto-meta">
             <span className="of-goto-sym">{symbol}</span>
-            <span className="of-goto-tf">周期 {timeframe}</span>
+            <span className="of-goto-tf">{t('周期', 'TF')} {timeframe}</span>
           </div>
 
-          <div className="of-goto-tz-row" role="group" aria-label="输入时区">
-            <span className="of-goto-label">时间按</span>
+          <div className="of-goto-tz-row" role="group" aria-label={t('输入时区', 'Timezone')}>
+            <span className="of-goto-label">{t('时间按', 'Zone')}</span>
             <div className="of-goto-tz-tabs">
               <button
                 type="button"
@@ -250,7 +252,7 @@ export function GoToTimeModal({
                 disabled={loading}
                 onClick={() => handleTzChange('chart')}
               >
-                跟随图表 ({formatUtcOffsetLabel(chartTimeZone || localTimeZone)})
+                {t('跟随图表', 'Chart')} ({formatUtcOffsetLabel(chartTimeZone || localTimeZone)})
               </button>
               <button
                 type="button"
@@ -258,7 +260,7 @@ export function GoToTimeModal({
                 disabled={loading}
                 onClick={() => handleTzChange('local')}
               >
-                本地 ({formatUtcOffsetLabel(localTimeZone)})
+                {t('本地', 'Local')} ({formatUtcOffsetLabel(localTimeZone)})
               </button>
               <button
                 type="button"
@@ -273,7 +275,7 @@ export function GoToTimeModal({
 
           <div className="of-goto-inputs">
             <label className="of-goto-field">
-              <span>日期</span>
+              <span>{t('日期', 'Date')}</span>
               <input
                 ref={dateInputRef}
                 type="date"
@@ -289,7 +291,7 @@ export function GoToTimeModal({
             </label>
 
             <label className="of-goto-field of-goto-field-time">
-              <span>时间（精确到分）</span>
+              <span>{t('时间（精确到分）', 'Time (HH:mm)')}</span>
               <input
                 type="time"
                 step={60}
@@ -308,7 +310,7 @@ export function GoToTimeModal({
             <input
               type="text"
               className="of-input of-mono"
-              placeholder="快速输入/粘贴，如 2025-06-10 14:30"
+              placeholder={t('快速输入/粘贴，如 2025-06-10 14:30', 'Quick paste, e.g. 2025-06-10 14:30')}
               value={quickPaste}
               disabled={loading}
               onChange={(e) => handleQuickPasteChange(e.target.value)}
@@ -318,13 +320,13 @@ export function GoToTimeModal({
           <div className="of-goto-presets">
             {RELATIVE_PRESETS.map((p) => (
               <button
-                key={p.label}
+                key={p.labelEn}
                 type="button"
                 className="of-rb-chip"
                 disabled={loading}
                 onClick={() => applyTimestampMs(Date.now() - p.deltaMs)}
               >
-                {p.label}
+                {t(p.labelZh, p.labelEn)}
               </button>
             ))}
           </div>
@@ -342,7 +344,7 @@ export function GoToTimeModal({
               disabled={loading}
               onClick={onClose}
             >
-              取消
+              {t('取消', 'Cancel')}
             </button>
 
             {replayOpen ? (
@@ -354,7 +356,7 @@ export function GoToTimeModal({
                   onClick={() => void executeJump('browse')}
                 >
                   <RotateCcw size={13} />
-                  <span>仅跳转查看</span>
+                  <span>{t('仅跳转查看', 'View Only')}</span>
                 </button>
                 <button
                   type="submit"
@@ -362,7 +364,7 @@ export function GoToTimeModal({
                   disabled={loading || parsedTargetMs === null}
                 >
                   {loading ? <Loader2 size={13} className="of-spin" /> : <Play size={13} />}
-                  <span>{loading ? '正在加载 K 线…' : '从该时间开始回放'}</span>
+                  <span>{loading ? t('正在加载 K 线…', 'Loading bars…') : t('从该时间开始回放', 'Start Replay Here')}</span>
                 </button>
               </>
             ) : (
@@ -372,7 +374,7 @@ export function GoToTimeModal({
                 disabled={loading || parsedTargetMs === null}
               >
                 {loading ? <Loader2 size={13} className="of-spin" /> : <CalendarClock size={13} />}
-                <span>{loading ? '正在加载前后 K 线…' : '跳转到该时间'}</span>
+                <span>{loading ? t('正在加载前后 K 线…', 'Loading bars…') : t('跳转到该时间', 'Jump to Time')}</span>
               </button>
             )}
           </div>

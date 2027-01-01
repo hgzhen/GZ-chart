@@ -13,13 +13,14 @@ export type SyncGroupsConfig = Record<SyncColorGroup, SyncGroupOptions>;
 export const SYNC_COLOR_GROUPS: ReadonlyArray<{
   id: SyncColorGroup;
   label: string;
+  labelEn: string;
   color: string;
   tint: string;
 }> = [
-  { id: 'blue', label: '蓝组', color: '#0A84FF', tint: 'rgba(10, 132, 255, 0.16)' },
-  { id: 'green', label: '绿组', color: '#30D158', tint: 'rgba(48, 209, 88, 0.16)' },
-  { id: 'orange', label: '橙组', color: '#FF9F0A', tint: 'rgba(255, 159, 10, 0.16)' },
-  { id: 'purple', label: '紫组', color: '#BF5AF2', tint: 'rgba(191, 90, 242, 0.16)' },
+  { id: 'blue', label: '蓝组', labelEn: 'Blue', color: '#0A84FF', tint: 'rgba(10, 132, 255, 0.16)' },
+  { id: 'green', label: '绿组', labelEn: 'Green', color: '#30D158', tint: 'rgba(48, 209, 88, 0.16)' },
+  { id: 'orange', label: '橙组', labelEn: 'Orange', color: '#FF9F0A', tint: 'rgba(255, 159, 10, 0.16)' },
+  { id: 'purple', label: '紫组', labelEn: 'Purple', color: '#BF5AF2', tint: 'rgba(191, 90, 242, 0.16)' },
 ];
 
 export const DEFAULT_SYNC_GROUP_OPTIONS: SyncGroupOptions = {

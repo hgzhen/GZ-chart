@@ -1,5 +1,6 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { TV_TOOL_SHORTCUT_LABELS } from './drawingTvInteraction';
+import { t, tf } from '../i18n';
 
 export const FAV_BAR_STORAGE_KEY = 'gzchart-fav-bar-pos-v1';
 
@@ -289,8 +290,8 @@ export function installDrawingFavoritesAndToolbar(
   const grip = document.createElement('button');
   grip.type = 'button';
   grip.className = 'gz-fav-bar-grip';
-  grip.title = '拖动收藏绘图栏';
-  grip.setAttribute('aria-label', '拖动收藏绘图栏');
+  grip.title = t('拖动收藏绘图栏', 'Drag favorites bar');
+  grip.setAttribute('aria-label', t('拖动收藏绘图栏', 'Drag favorites bar'));
   grip.innerHTML = GRIP_SVG;
 
   const toolsContainer = document.createElement('div');
@@ -337,13 +338,13 @@ export function installDrawingFavoritesAndToolbar(
 
     if (state.collapsed) {
       toggleBtn.innerHTML = `${STAR_FILLED_SVG}<span>${favoritesList.length}</span>`;
-      toggleBtn.title = `展开收藏绘图 (${favoritesList.length})`;
-      toggleBtn.setAttribute('aria-label', `展开收藏绘图 (${favoritesList.length})`);
+      toggleBtn.title = tf('展开收藏绘图 ({n})', 'Show favorites ({n})', { n: favoritesList.length });
+      toggleBtn.setAttribute('aria-label', tf('展开收藏绘图 ({n})', 'Show favorites ({n})', { n: favoritesList.length }));
       toggleBtn.setAttribute('aria-expanded', 'false');
     } else {
       toggleBtn.innerHTML = CHEVRON_LEFT_SVG;
-      toggleBtn.title = '收起收藏绘图';
-      toggleBtn.setAttribute('aria-label', '收起收藏绘图');
+      toggleBtn.title = t('收起收藏绘图', 'Collapse favorites');
+      toggleBtn.setAttribute('aria-label', t('收起收藏绘图', 'Collapse favorites'));
       toggleBtn.setAttribute('aria-expanded', 'true');
     }
 
@@ -453,14 +454,14 @@ export function installDrawingFavoritesAndToolbar(
       dtb,
       lockAllBtn,
       allLocked ? LOCK_CLOSED_SVG : LOCK_OPEN_SVG,
-      allLocked ? '解锁所有绘图' : '锁定所有绘图',
+      allLocked ? t('解锁所有绘图', 'Unlock all drawings') : t('锁定所有绘图', 'Lock all drawings'),
       allLocked
     );
     setToolbarButtonVisual(
       dtb,
       hideAllBtn,
       allHidden ? EYE_HIDDEN_SVG : EYE_OPEN_SVG,
-      allHidden ? '显示所有绘图' : '隐藏所有绘图',
+      allHidden ? t('显示所有绘图', 'Show all drawings') : t('隐藏所有绘图', 'Hide all drawings'),
       allHidden
     );
   };
@@ -470,7 +471,7 @@ export function installDrawingFavoritesAndToolbar(
     if (!drawingsApi?.supported || !drawingsApi.all || !drawingsApi.updateMany) return;
     const docs = drawingsApi.all();
     if (docs.length === 0) {
-      wsAny.toastHost?.show?.('当前图表暂无绘图', 'info');
+      wsAny.toastHost?.show?.(t('当前图表暂无绘图', 'No drawings on this chart'), 'info');
       return;
     }
     const action = computeGlobalLockAction(docs);
@@ -479,7 +480,9 @@ export function installDrawingFavoritesAndToolbar(
     }
     syncGlobalToolbarButtons();
     wsAny.toastHost?.show?.(
-      action.nextLocked ? `已锁定全部 ${docs.length} 个绘图` : `已解锁全部 ${docs.length} 个绘图`,
+      action.nextLocked
+        ? tf('已锁定全部 {n} 个绘图', 'Locked all {n} drawings', { n: docs.length })
+        : tf('已解锁全部 {n} 个绘图', 'Unlocked all {n} drawings', { n: docs.length }),
       'info'
     );
   };
@@ -489,7 +492,7 @@ export function installDrawingFavoritesAndToolbar(
     if (!drawingsApi?.supported || !drawingsApi.all || !drawingsApi.updateMany) return;
     const docs = drawingsApi.all();
     if (docs.length === 0) {
-      wsAny.toastHost?.show?.('当前图表暂无绘图', 'info');
+      wsAny.toastHost?.show?.(t('当前图表暂无绘图', 'No drawings on this chart'), 'info');
       return;
     }
     const cellKey = getCellKey();
@@ -504,7 +507,9 @@ export function installDrawingFavoritesAndToolbar(
     }
     syncGlobalToolbarButtons();
     wsAny.toastHost?.show?.(
-      action.nextHidden ? `已隐藏全部 ${docs.length} 个绘图` : '已显示绘图',
+      action.nextHidden
+        ? tf('已隐藏全部 {n} 个绘图', 'Hid all {n} drawings', { n: docs.length })
+        : t('已显示绘图', 'Drawings visible'),
       'info'
     );
   };
@@ -544,7 +549,7 @@ export function installDrawingFavoritesAndToolbar(
       existingLock = makeToolbarButton(
         'dtb-lock-all-drawings',
         LOCK_OPEN_SVG,
-        '锁定所有绘图',
+        t('锁定所有绘图', 'Lock all drawings'),
         handleLockAll
       );
       if (anchor) root.insertBefore(existingLock, anchor);
@@ -557,7 +562,7 @@ export function installDrawingFavoritesAndToolbar(
       existingHide = makeToolbarButton(
         'dtb-hide-all-drawings',
         EYE_OPEN_SVG,
-        '隐藏所有绘图',
+        t('隐藏所有绘图', 'Hide all drawings'),
         handleHideAll
       );
       if (anchor) root.insertBefore(existingHide, anchor);

@@ -4,6 +4,8 @@ import { registerLocale, registerRendererDefaults } from '@luxalgo/vela/plugin';
 import { SURFACE_OPEN_EVENT } from '@luxalgo/vela/ui';
 import { PineWorkerEngine } from '@luxalgo/vela-pinets';
 import zhHans from '@luxalgo/vela/locales/zh-Hans';
+import en from '@luxalgo/vela/locales/en';
+import { getLocale, subscribeLocale, t, tf, type AppLocale } from '../i18n';
 import {
   createMarketProviders,
   estimateTimeframeMs,
@@ -50,6 +52,7 @@ import {
   persistActiveStyle,
 } from './chartTemplates';
 import { mountPaperTradingSettingsTab } from './paperSettingsTab';
+import { mountLanguageSettingsTab } from './languageSettingsTab';
 import {
   installCustomPriceLineRenderer,
   mountPriceLineSettingsControl,
@@ -157,6 +160,162 @@ function inferThemeMode(payload: unknown): 'dark' | 'light' | null {
   return null;
 }
 
+const registeredVelaLocales = new Set<AppLocale>();
+const velaLocaleInflight = new Map<AppLocale, Promise<void>>();
+
+const GZ_VELA_OVERRIDES: Partial<Record<AppLocale, Record<string, string>>> = {
+  'zh-Hans': {
+    'widget.topbar.fullscreen': '全屏 (Shift+F)',
+    'workspace.fullscreen.hint': '按 Shift+F 退出全屏',
+    'drawing.bar.duplicate': '克隆 (原位复制)',
+    'widget.objectTree.duplicate': '克隆 (原位复制)',
+    'widget.objectTree.duplicateSelected': '克隆所选画图',
+    'widget.topbar.screenshot': '复制截图到剪贴板 (Shift+点击下载)',
+    'widget.moreDrawer.screenshot': '复制截图',
+    'workspace.keys.screenshot': '复制布局截图到剪贴板',
+  },
+  'zh-Hant': {
+    'widget.topbar.fullscreen': '全螢幕 (Shift+F)',
+    'workspace.fullscreen.hint': '按 Shift+F 退出全螢幕',
+    'drawing.bar.duplicate': '克隆 (原位複製)',
+    'widget.objectTree.duplicate': '克隆 (原位複製)',
+    'widget.objectTree.duplicateSelected': '克隆所選繪圖',
+    'widget.topbar.screenshot': '複製截圖至剪貼簿 (Shift+點擊下載)',
+    'widget.moreDrawer.screenshot': '複製截圖',
+    'workspace.keys.screenshot': '複製版面截圖至剪貼簿',
+  },
+  en: {
+    'widget.topbar.fullscreen': 'Fullscreen (Shift+F)',
+    'workspace.fullscreen.hint': 'Press Shift+F to exit fullscreen',
+    'drawing.bar.duplicate': 'Clone (in place)',
+    'widget.objectTree.duplicate': 'Clone (in place)',
+    'widget.objectTree.duplicateSelected': 'Clone selected drawings',
+    'widget.topbar.screenshot': 'Copy screenshot to clipboard (Shift+Click to download)',
+    'widget.moreDrawer.screenshot': 'Copy screenshot',
+    'workspace.keys.screenshot': 'Copy layout screenshot to clipboard',
+  },
+  ja: {
+    'widget.topbar.fullscreen': '全画面 (Shift+F)',
+    'workspace.fullscreen.hint': 'Shift+F で全画面を終了',
+    'drawing.bar.duplicate': '複製 (同位置)',
+    'widget.objectTree.duplicate': '複製 (同位置)',
+    'widget.objectTree.duplicateSelected': '選択した描画を複製',
+    'widget.topbar.screenshot': 'スクリーンショットをコピー (Shift+クリックで保存)',
+    'widget.moreDrawer.screenshot': 'スクリーンショットをコピー',
+    'workspace.keys.screenshot': 'レイアウト画像をコピー',
+  },
+  ko: {
+    'widget.topbar.fullscreen': '전체 화면 (Shift+F)',
+    'workspace.fullscreen.hint': 'Shift+F 를 눌러 전체 화면 종료',
+    'drawing.bar.duplicate': '복제 (제자리)',
+    'widget.objectTree.duplicate': '복제 (제자리)',
+    'widget.objectTree.duplicateSelected': '선택한 드로잉 복제',
+    'widget.topbar.screenshot': '스크린샷 복사 (Shift+클릭 저장)',
+    'widget.moreDrawer.screenshot': '스크린샷 복사',
+    'workspace.keys.screenshot': '레이아웃 스크린샷 복사',
+  },
+  es: {
+    'widget.topbar.fullscreen': 'Pantalla completa (Shift+F)',
+    'workspace.fullscreen.hint': 'Pulsa Shift+F para salir de pantalla completa',
+    'drawing.bar.duplicate': 'Clonar (en su lugar)',
+    'widget.objectTree.duplicate': 'Clonar (en su lugar)',
+    'widget.objectTree.duplicateSelected': 'Clonar dibujos seleccionados',
+    'widget.topbar.screenshot': 'Copiar captura al portapapeles (Shift+Clic descargar)',
+    'widget.moreDrawer.screenshot': 'Copiar captura',
+    'workspace.keys.screenshot': 'Copiar captura del diseño al portapapeles',
+  },
+  'pt-BR': {
+    'widget.topbar.fullscreen': 'Tela cheia (Shift+F)',
+    'workspace.fullscreen.hint': 'Pressione Shift+F para sair da tela cheia',
+    'drawing.bar.duplicate': 'Clonar (no local)',
+    'widget.objectTree.duplicate': 'Clonar (no local)',
+    'widget.objectTree.duplicateSelected': 'Clonar desenhos selecionados',
+    'widget.topbar.screenshot': 'Copiar captura (Shift+Clique para baixar)',
+    'widget.moreDrawer.screenshot': 'Copiar captura',
+    'workspace.keys.screenshot': 'Copiar captura do layout',
+  },
+  fr: {
+    'widget.topbar.fullscreen': 'Plein écran (Shift+F)',
+    'workspace.fullscreen.hint': 'Appuyez sur Shift+F pour quitter le plein écran',
+    'drawing.bar.duplicate': 'Cloner (sur place)',
+    'widget.objectTree.duplicate': 'Cloner (sur place)',
+    'widget.objectTree.duplicateSelected': 'Cloner les dessins sélectionnés',
+    'widget.topbar.screenshot': 'Copier la capture (Shift+Clic télécharger)',
+    'widget.moreDrawer.screenshot': 'Copier la capture',
+    'workspace.keys.screenshot': 'Copier la capture de la mise en page',
+  },
+};
+
+function registerBaseVelaLocales(): void {
+  if (!registeredVelaLocales.has('zh-Hans')) {
+    registerLocale({
+      ...zhHans,
+      messages: {
+        ...zhHans.messages,
+        ...GZ_VELA_OVERRIDES['zh-Hans'],
+      },
+    });
+    registeredVelaLocales.add('zh-Hans');
+  }
+  if (!registeredVelaLocales.has('en')) {
+    registerLocale({
+      ...en,
+      messages: {
+        ...en.messages,
+        ...GZ_VELA_OVERRIDES.en,
+      },
+    });
+    registeredVelaLocales.add('en');
+  }
+}
+
+async function importVelaLocalePack(locale: AppLocale) {
+  switch (locale) {
+    case 'zh-Hant':
+      return (await import('@luxalgo/vela/locales/zh-Hant')).default;
+    case 'ja':
+      return (await import('@luxalgo/vela/locales/ja')).default;
+    case 'ko':
+      return (await import('@luxalgo/vela/locales/ko')).default;
+    case 'es':
+      return (await import('@luxalgo/vela/locales/es')).default;
+    case 'pt-BR':
+      return (await import('@luxalgo/vela/locales/pt-BR')).default;
+    case 'fr':
+      return (await import('@luxalgo/vela/locales/fr')).default;
+    case 'en':
+      return en;
+    default:
+      return zhHans;
+  }
+}
+
+function ensureVelaLocaleRegistered(locale: AppLocale): Promise<void> {
+  if (registeredVelaLocales.has(locale)) return Promise.resolve();
+  const existing = velaLocaleInflight.get(locale);
+  if (existing) return existing;
+
+  const task = importVelaLocalePack(locale)
+    .then((pack) => {
+      registerLocale({
+        ...pack,
+        messages: {
+          ...pack.messages,
+          ...(GZ_VELA_OVERRIDES[locale] ?? {}),
+        },
+      });
+      registeredVelaLocales.add(locale);
+    })
+    .catch(() => {
+      // Keep fallback locale active if dynamic import fails
+    })
+    .finally(() => {
+      velaLocaleInflight.delete(locale);
+    });
+  velaLocaleInflight.set(locale, task);
+  return task;
+}
+
 export function VelaHost({
   theme,
   persistKey,
@@ -249,21 +408,12 @@ export function VelaHost({
 
     const bootTheme = themeRef.current;
     appliedThemeRef.current = bootTheme;
+    let disposed = false;
 
-    registerLocale({
-      ...zhHans,
-      messages: {
-        ...zhHans.messages,
-        'widget.topbar.fullscreen': '全屏 (Shift+F)',
-        'workspace.fullscreen.hint': '按 Shift+F 退出全屏',
-        'drawing.bar.duplicate': '克隆 (原位复制)',
-        'widget.objectTree.duplicate': '克隆 (原位复制)',
-        'widget.objectTree.duplicateSelected': '克隆所选画图',
-        'widget.topbar.screenshot': '复制截图到剪贴板 (Shift+点击下载)',
-        'widget.moreDrawer.screenshot': '复制截图',
-        'workspace.keys.screenshot': '复制布局截图到剪贴板',
-      },
-    });
+    registerBaseVelaLocales();
+    const bootLocale = getLocale();
+    const initialVelaLocale: AppLocale =
+      bootLocale === 'zh-Hans' || bootLocale === 'en' ? bootLocale : 'en';
     registerOrderflowPlugins();
     ensurePineStatePersistenceRegistered();
     registerRendererDefaults({
@@ -287,7 +437,7 @@ export function VelaHost({
       live: true,
       persist: persistKey,
       storage: createSyncedVelaStorage(),
-      locale: 'zh-Hans',
+      locale: initialVelaLocale,
       sync: { viewport: true },
       topbar: {
         left: ['symbol', 'compare', 'timeframes', 'style', 'indicators'],
@@ -299,6 +449,76 @@ export function VelaHost({
         pine: () => new PineWorkerEngine(),
       },
       providers: initialProviders,
+    });
+
+    const getVisibleSettingsDialog = (): HTMLElement | null => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('.vela-dialog--settings'));
+      for (const dlg of dialogs) {
+        if (!dlg.isConnected || dlg.hidden) continue;
+        const pos = dlg.closest<HTMLElement>('.vela-dialog-positioner');
+        if (pos && pos.style.display === 'none') continue;
+        return dlg;
+      }
+      return null;
+    };
+
+    const applyLocaleToWorkspace = (nextLocale: AppLocale) => {
+      void ensureVelaLocaleRegistered(nextLocale).then(() => {
+        if (disposed || getLocale() !== nextLocale) return;
+        const openDlg = getVisibleSettingsDialog();
+        let activeTestId: string | null = null;
+        let activeTabIdx = -1;
+        if (openDlg) {
+          const activeTab = openDlg.querySelector<HTMLElement>('.vela-sd-tab.on');
+          activeTestId = activeTab?.dataset.testid || null;
+          if (activeTab) {
+            activeTabIdx = Array.from(openDlg.querySelectorAll<HTMLElement>('.vela-sd-tab')).indexOf(activeTab);
+          }
+        }
+        try {
+          ws.setLocale(nextLocale);
+        } catch {
+          // ignore if workspace is mid-destroy
+        }
+        const clearBtn = wsAny.drawToolbar?.root?.querySelector?.('[data-testid="dtb-clear-drawings"]');
+        if (clearBtn instanceof HTMLElement) {
+          const nextLabel = t('一键清除当前标的绘图', 'Clear all drawings for active symbol', nextLocale);
+          clearBtn.title = nextLabel;
+          clearBtn.setAttribute('aria-label', nextLabel);
+        }
+        if (openDlg) {
+          const renderer = ws.active?.chart.renderer as
+            | { closeDialogs?: () => void; openSettings?: () => void }
+            | undefined;
+          if (typeof renderer?.closeDialogs === 'function' && typeof renderer?.openSettings === 'function') {
+            try {
+              renderer.closeDialogs();
+              renderer.openSettings();
+              window.requestAnimationFrame(() => {
+                if (disposed) return;
+                const reopened = getVisibleSettingsDialog();
+                if (!reopened) return;
+                if (activeTestId) {
+                  reopened.querySelector<HTMLButtonElement>(`[data-testid="${activeTestId}"]`)?.click();
+                } else if (activeTabIdx > 0) {
+                  const tabs = Array.from(reopened.querySelectorAll<HTMLButtonElement>('.vela-sd-tab'));
+                  tabs[activeTabIdx]?.click();
+                }
+              });
+            } catch {
+              // ignore if dialog cannot reopen
+            }
+          }
+        }
+      });
+    };
+
+    if (bootLocale !== initialVelaLocale) {
+      applyLocaleToWorkspace(bootLocale);
+    }
+
+    const unsubLocale = subscribeLocale((nextLocale) => {
+      applyLocaleToWorkspace(nextLocale);
     });
 
     const unsubProvidersMeta = subscribeProvidersMeta((meta) => {
@@ -469,7 +689,13 @@ export function VelaHost({
         drawingsApi.clear?.();
       }
       wsAny.toastHost?.show?.(
-        total > 0 ? `已清除 ${displaySym} 的 ${total} 个绘图 (Ctrl+Z 可撤销)` : `${displaySym} 当前无绘图`,
+        total > 0
+          ? tf(
+              '已清除 {sym} 的 {n} 个绘图 (Ctrl+Z 可撤销)',
+              'Cleared {n} drawings on {sym} (Ctrl+Z to undo)',
+              { sym: displaySym, n: total }
+            )
+          : tf('{sym} 当前无绘图', 'No drawings on {sym}', { sym: displaySym }),
         'info'
       );
     };
@@ -483,7 +709,7 @@ export function VelaHost({
       if (!root) return;
       if (root.querySelector('[data-testid="dtb-clear-drawings"]')) return;
 
-      const label = '一键清除当前标的绘图';
+      const label = t('一键清除当前标的绘图', 'Clear all drawings for active symbol');
       let btn: HTMLButtonElement;
       if (typeof dtb.makeButton === 'function') {
         btn = dtb.makeButton(CLEAR_DRAWINGS_TRASH_SVG, label, clearActiveSymbolDrawings);
@@ -941,6 +1167,7 @@ export function VelaHost({
         markProgrammaticChange
       );
       mountPaperTradingSettingsTab(node);
+      mountLanguageSettingsTab(node);
       mountPriceLineSettingsControl(node, () => themeRef.current);
     };
 
@@ -1149,6 +1376,8 @@ export function VelaHost({
         multiWindowSyncBus.broadcastCrosshair(syncGroupRef.current, null, null, '');
       }
       unsubPrice();
+      disposed = true;
+      unsubLocale();
       unsubProvidersMeta();
       unsubs.forEach((u) => u());
       onFullscreenChangeRef.current(false);

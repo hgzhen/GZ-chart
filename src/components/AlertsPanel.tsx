@@ -19,6 +19,21 @@ import {
   type PriceAlert,
 } from '../chart/alertStore';
 import { toFullSymbol, marketPriceBus } from '../chart/marketProvider';
+import { useLocale } from '../i18n';
+
+const COND_LABEL_EN: Record<AlertCondition, string> = {
+  crossing: 'Crossing',
+  crossing_up: 'Crossing Up',
+  crossing_down: 'Crossing Down',
+  greater_than: 'Greater Than',
+  less_than: 'Less Than',
+};
+
+const STATUS_LABEL_EN: Record<PriceAlert['status'], string> = {
+  active: 'Active',
+  paused: 'Paused',
+  triggered: 'Triggered',
+};
 
 export interface AlertCreateDraft {
   seq: number;
@@ -148,6 +163,7 @@ export function AlertsPanel({
   onSelectSymbol,
   onPickSymbol,
 }: AlertsPanelProps) {
+  const { t, tf } = useLocale();
   const {
     alerts,
     logs,
@@ -335,7 +351,7 @@ export function AlertsPanel({
     e.preventDefault();
     const numPrice = Number(formPrice.replace(/,/g, '').trim());
     if (!Number.isFinite(numPrice) || numPrice <= 0) {
-      setFormError('请输入有效的目标价格');
+      setFormError(t('请输入有效的目标价格', 'Enter a valid target price'));
       return;
     }
 
@@ -403,10 +419,10 @@ export function AlertsPanel({
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {!backendStatus.wechatPushReady
-              ? 'VPS 微信推送尚未配置完整（请在 .env 填入微信测试号参数）'
+              ? t('VPS 微信推送尚未配置完整（请在 .env 填入微信测试号参数）', 'Server WeChat push not configured (.env)')
               : !backendStatus.userMonitored
-                ? 'VPS 微信监控已启用（当前账号不在 WECHAT_ALERT_USER 监听名单）'
-                : `VPS 24h 微信监控在线 · 冷却 ${backendStatus.cooldownSec}s`}
+                ? t('VPS 微信监控已启用（当前账号不在 WECHAT_ALERT_USER 监听名单）', 'Server WeChat monitor active (account not in WECHAT_ALERT_USER)')
+                : tf('VPS 24h 微信监控在线 · 冷却 {s}s', 'Server 24/7 alert monitor online · cooldown {s}s', { s: backendStatus.cooldownSec })}
           </span>
         </div>
       )}
@@ -417,8 +433,8 @@ export function AlertsPanel({
             <Bell size={12} style={{ color: '#f59e0b', flexShrink: 0 }} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {env.permission === 'denied'
-                ? '浏览器桌面通知已被拦截，请在地址栏设置允许'
-                : '桌面通知尚未授权'}
+                ? t('浏览器桌面通知已被拦截，请在地址栏设置允许', 'Browser notifications blocked — allow in address bar')
+                : t('桌面通知尚未授权', 'Desktop notifications not enabled')}
             </span>
           </div>
           {env.permission === 'default' && (
@@ -430,7 +446,7 @@ export function AlertsPanel({
                 void requestBrowserNotificationPermission().then(() => refreshEnv());
               }}
             >
-              允许通知
+              {t('允许通知', 'Enable')}
             </button>
           )}
         </div>
@@ -443,7 +459,7 @@ export function AlertsPanel({
           className={`of-alerts-tab ${tab === 'alerts' ? 'active' : ''}`}
           onClick={() => setTab('alerts')}
         >
-          <span>警报</span>
+          <span>{t('警报', 'Alerts')}</span>
           <span className="of-chip-count of-mono">{alerts.length}</span>
         </button>
         <button
@@ -452,7 +468,7 @@ export function AlertsPanel({
           className={`of-alerts-tab ${tab === 'logs' ? 'active' : ''}`}
           onClick={() => setTab('logs')}
         >
-          <span>警报日志</span>
+          <span>{t('警报日志', 'Alert Log')}</span>
           {logs.length > 0 && <span className="of-chip-count of-mono">{logs.length}</span>}
         </button>
       </div>
@@ -463,9 +479,9 @@ export function AlertsPanel({
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
               {(
                 [
-                  { id: 'all', label: '全部', count: alerts.length },
-                  { id: 'active', label: '运行中', count: activeCount },
-                  { id: 'stopped', label: '已停止', count: stoppedCount },
+                  { id: 'all', label: t('全部', 'All'), count: alerts.length },
+                  { id: 'active', label: t('运行中', 'Active'), count: activeCount },
+                  { id: 'stopped', label: t('已停止', 'Stopped'), count: stoppedCount },
                 ] as const
               ).map((f) => (
                 <button
@@ -487,7 +503,7 @@ export function AlertsPanel({
                 data-testid="alerts-clear-triggered-btn"
                 onClick={clearTriggeredAlerts}
               >
-                清除已触发
+                {t('清除已触发', 'Clear Triggered')}
               </button>
             )}
           </div>
@@ -499,12 +515,12 @@ export function AlertsPanel({
               onSubmit={(e) => void handleSubmitForm(e)}
             >
               <div className="of-alerts-form-head">
-                <span>{editingId ? '编辑警报' : '创建价格警报'}</span>
+                <span>{editingId ? t('编辑警报', 'Edit Alert') : t('创建价格警报', 'Create Price Alert')}</span>
                 <button
                   type="button"
                   className="of-ws-icon-btn"
                   onClick={() => setFormOpen(false)}
-                  title="取消"
+                  title={t('取消', 'Cancel')}
                 >
                   <X size={13} />
                 </button>
@@ -521,7 +537,7 @@ export function AlertsPanel({
                   </span>
                   {formRefPrice !== undefined && (
                     <span className="of-mono" style={{ fontSize: 11, color: 'var(--of-text-muted)' }}>
-                      现价 {formatAlertPrice(formRefPrice)}
+                      {t('现价', 'Last')} {formatAlertPrice(formRefPrice)}
                     </span>
                   )}
                 </div>
@@ -531,13 +547,13 @@ export function AlertsPanel({
                   data-testid="alert-form-pick-symbol"
                   onClick={handlePickSymbolForForm}
                 >
-                  更换标的
+                  {t('更换标的', 'Change')}
                 </button>
               </div>
 
               <div className="of-alerts-form-grid">
                 <label className="of-alerts-field">
-                  <span>触发条件</span>
+                  <span>{t('触发条件', 'Condition')}</span>
                   <select
                     className="of-input"
                     data-testid="alert-form-condition"
@@ -546,14 +562,14 @@ export function AlertsPanel({
                   >
                     {(Object.keys(CONDITION_LABELS) as AlertCondition[]).map((c) => (
                       <option key={c} value={c}>
-                        {CONDITION_LABELS[c]}
+                        {t(CONDITION_LABELS[c], COND_LABEL_EN[c])}
                       </option>
                     ))}
                   </select>
                 </label>
 
                 <label className="of-alerts-field">
-                  <span>目标价格</span>
+                  <span>{t('目标价格', 'Target Price')}</span>
                   <input
                     ref={priceInputRef}
                     className="of-input of-mono"
@@ -565,7 +581,7 @@ export function AlertsPanel({
                       setFormError(null);
                       setFormPrice(e.target.value);
                     }}
-                    placeholder="输入价格..."
+                    placeholder={t('输入价格...', 'Enter price...')}
                   />
                 </label>
               </div>
@@ -574,7 +590,7 @@ export function AlertsPanel({
                 {[
                   { label: '-1%', pct: -0.01 },
                   { label: '-0.5%', pct: -0.005 },
-                  { label: '现价', pct: 0 },
+                  { label: t('现价', 'Last'), pct: 0 },
                   { label: '+0.5%', pct: 0.005 },
                   { label: '+1%', pct: 0.01 },
                 ].map((preset) => (
@@ -590,7 +606,7 @@ export function AlertsPanel({
               </div>
 
               <div className="of-alerts-freq-row">
-                <span style={{ fontSize: 11, color: 'var(--of-text-muted)' }}>触发频率</span>
+                <span style={{ fontSize: 11, color: 'var(--of-text-muted)' }}>{t('触发频率', 'Frequency')}</span>
                 <div className="of-rp-seg">
                   <button
                     type="button"
@@ -598,7 +614,7 @@ export function AlertsPanel({
                     className={formFrequency === 'once' ? 'active' : ''}
                     onClick={() => setFormFrequency('once')}
                   >
-                    仅一次
+                    {t('仅一次', 'Once')}
                   </button>
                   <button
                     type="button"
@@ -606,30 +622,30 @@ export function AlertsPanel({
                     className={formFrequency === 'every_time' ? 'active' : ''}
                     onClick={() => setFormFrequency('every_time')}
                   >
-                    每次
+                    {t('每次', 'Every Time')}
                   </button>
                 </div>
               </div>
 
               <label className="of-alerts-field">
-                <span>警报名称（可选）</span>
+                <span>{t('警报名称（可选）', 'Alert Name (optional)')}</span>
                 <input
                   className="of-input"
                   data-testid="alert-form-name"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
-                  placeholder="留空则默认显示「标的 穿过 价格」"
+                  placeholder={t('留空则默认显示「标的 穿过 价格」', 'Defaults to "Symbol condition price"')}
                 />
               </label>
 
               <label className="of-alerts-field">
-                <span>通知消息（可选）</span>
+                <span>{t('通知消息（可选）', 'Message (optional)')}</span>
                 <input
                   className="of-input"
                   data-testid="alert-form-message"
                   value={formMessage}
                   onChange={(e) => setFormMessage(e.target.value)}
-                  placeholder="触发时展示的自定义提醒内容"
+                  placeholder={t('触发时展示的自定义提醒内容', 'Custom notification text')}
                 />
               </label>
 
@@ -640,7 +656,7 @@ export function AlertsPanel({
                     checked={formNotifyBrowser}
                     onChange={(e) => setFormNotifyBrowser(e.target.checked)}
                   />
-                  <span>桌面通知</span>
+                  <span>{t('桌面通知', 'Browser')}</span>
                 </label>
                 <label className="of-rp-check">
                   <input
@@ -649,7 +665,7 @@ export function AlertsPanel({
                     checked={formNotifyWechat}
                     onChange={(e) => setFormNotifyWechat(e.target.checked)}
                   />
-                  <span>微信推送</span>
+                  <span>{t('微信推送', 'WeChat')}</span>
                 </label>
                 <label className="of-rp-check">
                   <input
@@ -657,7 +673,7 @@ export function AlertsPanel({
                     checked={formSound}
                     onChange={(e) => setFormSound(e.target.checked)}
                   />
-                  <span>提示音</span>
+                  <span>{t('提示音', 'Sound')}</span>
                 </label>
               </div>
 
@@ -671,14 +687,14 @@ export function AlertsPanel({
                   className="of-btn of-btn-xs"
                   onClick={() => setFormOpen(false)}
                 >
-                  取消
+                  {t('取消', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   className="of-btn of-btn-primary of-btn-xs"
                   data-testid="alert-form-submit"
                 >
-                  {editingId ? '保存修改' : '创建警报'}
+                  {editingId ? t('保存修改', 'Save') : t('创建警报', 'Create Alert')}
                 </button>
               </div>
             </form>
@@ -689,8 +705,8 @@ export function AlertsPanel({
               <div className="of-watch-empty" data-testid="alerts-empty-state">
                 <div>
                   {alerts.length === 0
-                    ? '暂无价格警报，点击下方按钮设置盯盘提醒。'
-                    : '当前状态筛选下暂无警报。'}
+                    ? t('暂无价格警报，点击下方按钮设置盯盘提醒。', 'No price alerts yet. Create one below.')
+                    : t('当前状态筛选下暂无警报。', 'No alerts match this filter.')}
                 </div>
                 {alerts.length === 0 && !formOpen && (
                   <div style={{ marginTop: 10 }}>
@@ -700,7 +716,7 @@ export function AlertsPanel({
                         data-testid="alerts-empty-create-btn"
                         onClick={() => openCreateForm()}
                       >
-                        <Plus size={12} /> 创建警报
+                        <Plus size={12} /> {t('创建警报', 'Create Alert')}
                       </button>
                   </div>
                 )}
@@ -726,7 +742,7 @@ export function AlertsPanel({
                           type="button"
                           className="of-watch-group-action"
                           data-testid={`alert-toggle-${alert.id}`}
-                          title={alert.status === 'active' ? '暂停警报' : '重启警报'}
+                          title={alert.status === 'active' ? t('暂停警报', 'Pause') : t('重启警报', 'Resume')}
                           onClick={() => toggleAlertStatus(alert.id)}
                         >
                           {alert.status === 'active' ? <Pause size={11} /> : <Play size={11} />}
@@ -735,7 +751,7 @@ export function AlertsPanel({
                           type="button"
                           className="of-watch-group-action"
                           data-testid={`alert-edit-${alert.id}`}
-                          title="编辑警报"
+                          title={t('编辑警报', 'Edit')}
                           onClick={() => openEditForm(alert)}
                         >
                           <Pencil size={11} />
@@ -744,7 +760,7 @@ export function AlertsPanel({
                           type="button"
                           className="of-watch-group-action danger"
                           data-testid={`alert-delete-${alert.id}`}
-                          title="删除警报"
+                          title={t('删除警报', 'Delete')}
                           onClick={() => removeAlert(alert.id)}
                         >
                           <Trash2 size={11} />
@@ -757,12 +773,12 @@ export function AlertsPanel({
                       <span className="of-alerts-meta-sym">{alert.display}</span>
                       <span className="of-alerts-dot">•</span>
                       <span className={`of-alerts-status status-${alert.status}`}>
-                        {STATUS_LABELS[alert.status]}
+                        {t(STATUS_LABELS[alert.status], STATUS_LABEL_EN[alert.status])}
                       </span>
                       {alert.notifyWechat !== false && (
                         <>
                           <span className="of-alerts-dot">•</span>
-                          <span style={{ color: '#089981', fontWeight: 500 }}>微信</span>
+                          <span style={{ color: '#089981', fontWeight: 500 }}>{t('微信', 'WeChat')}</span>
                         </>
                       )}
                       <span className="of-alerts-dot">•</span>
@@ -780,7 +796,7 @@ export function AlertsPanel({
         <div className="of-alerts-logs-wrap">
           <div className="of-alerts-filter-row">
             <span style={{ fontSize: 11, color: 'var(--of-text-muted)' }}>
-              触发历史 ({logs.length})
+              {t('触发历史', 'History')} ({logs.length})
             </span>
             {logs.length > 0 && (
               <button
@@ -789,14 +805,14 @@ export function AlertsPanel({
                 data-testid="alerts-clear-logs-btn"
                 onClick={clearAlertLogs}
               >
-                清空日志
+                {t('清空日志', 'Clear Log')}
               </button>
             )}
           </div>
 
           <div className="of-alerts-list" data-testid="alerts-logs-list">
             {logs.length === 0 ? (
-              <div className="of-watch-empty">暂无警报触发记录</div>
+              <div className="of-watch-empty">{t('暂无警报触发记录', 'No triggered alerts yet')}</div>
             ) : (
               logs.map((log) => (
                 <div
@@ -808,14 +824,14 @@ export function AlertsPanel({
                   <div className="of-alerts-row-top">
                     <span className="of-alerts-row-title">{log.title}</span>
                     <span className="of-alerts-log-price of-mono">
-                      触发价 {formatAlertPrice(log.triggeredPrice)}
+                      {t('触发价', 'At')} {formatAlertPrice(log.triggeredPrice)}
                     </span>
                   </div>
                   <div className="of-alerts-row-meta">
                     <AlertSymbolIcon symbol={log.symbol} display={log.display} />
                     <span className="of-alerts-meta-sym">{log.display}</span>
                     <span className="of-alerts-dot">•</span>
-                    <span className="of-alerts-status status-triggered">已触发</span>
+                    <span className="of-alerts-status status-triggered">{t('已触发', 'Triggered')}</span>
                     <span className="of-alerts-dot">•</span>
                     <span className="of-alerts-time">
                       {formatAlertTimestamp(log.triggeredAt)}
@@ -832,6 +848,7 @@ export function AlertsPanel({
 }
 
 export function AlertToastStack() {
+  const { t } = useLocale();
   const { toasts } = useAlertToasts();
   if (toasts.length === 0) return null;
 
@@ -845,7 +862,7 @@ export function AlertToastStack() {
               type="button"
               className="of-ws-icon-btn"
               onClick={() => dismissAlertToast(toast.id)}
-              title="关闭提示"
+              title={t('关闭提示', 'Dismiss')}
             >
               <X size={13} />
             </button>

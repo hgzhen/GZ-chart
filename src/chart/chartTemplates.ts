@@ -1,5 +1,6 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { notifySyncedStorageChange } from './cloudSync';
+import { subscribeLocale, t, tf } from '../i18n';
 
 export interface ChartTemplate {
   id: string;
@@ -352,7 +353,7 @@ function createTemplateRow(
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'of-sd-tpl-del';
-    delBtn.title = `删除模板 "${tpl.name}"`;
+    delBtn.title = tf('删除模板 "{name}"', 'Delete template "{name}"', { name: tpl.name });
     delBtn.textContent = '×';
     delBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -379,9 +380,26 @@ export function mountSettingsTemplatesControl(
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'vela-sd-btn of-sd-tpl-btn';
-  btn.title = '保存或应用图表配色模板';
-  btn.textContent = '模板 ▾';
+  const syncBtnLabel = () => {
+    btn.title = t('保存或应用图表配色模板', 'Save or apply chart color templates');
+    btn.textContent = `${t('模板', 'Templates')} ▾`;
+  };
+  syncBtnLabel();
   footer.appendChild(btn);
+
+  let unsubLocale: (() => void) | null = null;
+  unsubLocale = subscribeLocale(() => {
+    if (!btn.isConnected) {
+      unsubLocale?.();
+      unsubLocale = null;
+      return;
+    }
+    syncBtnLabel();
+    if (menuEl) {
+      menuEl.setAttribute('aria-label', t('图表模板方案', 'Chart templates'));
+      renderMenuContent(menuEl);
+    }
+  });
 
   let menuEl: HTMLDivElement | null = null;
   let statusResetTimer: number | null = null;
@@ -442,7 +460,7 @@ export function mountSettingsTemplatesControl(
 
     const header = document.createElement('div');
     header.className = 'of-sd-tpl-header';
-    header.textContent = '图表配色模板 (Templates)';
+    header.textContent = t('图表配色模板', 'Chart Color Templates');
     menu.appendChild(header);
 
     const saveRow = document.createElement('div');
@@ -451,13 +469,13 @@ export function mountSettingsTemplatesControl(
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'of-sd-tpl-input';
-    input.placeholder = '输入模板名称保存当前配色…';
+    input.placeholder = t('输入模板名称保存当前配色…', 'Template name to save current style…');
     input.maxLength = 40;
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'of-sd-tpl-save-btn';
-    saveBtn.textContent = '保存方案';
+    saveBtn.textContent = t('保存方案', 'Save');
 
     const handleSave = () => {
       const cfg = ws.active?.chart.renderer.getConfig() as unknown as Record<string, unknown> | null;
@@ -469,7 +487,7 @@ export function mountSettingsTemplatesControl(
         config: cloneJson(cfg),
         templateId: savedTpl.id,
       });
-      renderMenuContent(menu, `已保存「${savedTpl.name}」`);
+      renderMenuContent(menu, tf('已保存「{name}」', 'Saved "{name}"', { name: savedTpl.name }));
     };
 
     saveBtn.addEventListener('click', handleSave);
@@ -502,7 +520,7 @@ export function mountSettingsTemplatesControl(
     if (userList.length > 0) {
       const userSection = document.createElement('div');
       userSection.className = 'of-sd-tpl-section';
-      userSection.textContent = '我的模板';
+      userSection.textContent = t('我的模板', 'My Templates');
       listWrap.appendChild(userSection);
 
       for (const tpl of userList) {
@@ -525,7 +543,7 @@ export function mountSettingsTemplatesControl(
 
     const builtinSection = document.createElement('div');
     builtinSection.className = 'of-sd-tpl-section';
-    builtinSection.textContent = '预设主题模板';
+    builtinSection.textContent = t('预设主题模板', 'Preset Templates');
     listWrap.appendChild(builtinSection);
 
     for (const tpl of BUILTIN_TEMPLATES) {
@@ -550,7 +568,7 @@ export function mountSettingsTemplatesControl(
     const menu = document.createElement('div');
     menu.className = 'of-sd-tpl-menu';
     menu.setAttribute('role', 'dialog');
-    menu.setAttribute('aria-label', '图表模板方案');
+    menu.setAttribute('aria-label', t('图表模板方案', 'Chart templates'));
     renderMenuContent(menu);
     document.body.appendChild(menu);
     positionMenu(menu);

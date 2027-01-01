@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, RefreshCw, ShieldAlert, Trash2, X } from 'lucide-react';
+import { getIntlLocale, useLocale } from '../i18n';
 
 interface AgentTokenModalProps {
   open: boolean;
@@ -17,6 +18,7 @@ interface TokenStatusState {
 }
 
 export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
+  const { t, tf } = useLocale();
   const [state, setState] = useState<TokenStatusState>({
     loading: false,
     configured: false,
@@ -52,7 +54,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
           setState((s) => ({
             ...s,
             loading: false,
-            error: data.error || `获取 Token 状态失败 (${res.status})`,
+            error: data.error || tf('获取 Token 状态失败 ({code})', 'Failed to load token status ({code})', { code: res.status }),
           }));
           return;
         }
@@ -66,7 +68,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
       })
       .catch(() => {
         if (active) {
-          setState((s) => ({ ...s, loading: false, error: '无法连接服务端' }));
+          setState((s) => ({ ...s, loading: false, error: t('无法连接服务端', 'Unable to reach server') }));
         }
       });
 
@@ -92,7 +94,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://chart.154034.xyz';
   const tokenForSnippet =
-    state.plaintextToken || '<请粘贴刚才生成的 gzpat_... Token>';
+    state.plaintextToken || t('<请粘贴刚才生成的 gzpat_... Token>', '<paste your gzpat_... token here>');
 
   const mcpSnippet = JSON.stringify(
     {
@@ -129,7 +131,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
         setState((s) => ({
           ...s,
           busy: false,
-          error: data.error || '生成 Token 失败',
+          error: data.error || t('生成 Token 失败', 'Failed to generate token'),
         }));
         return;
       }
@@ -142,7 +144,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
         plaintextToken: data.token ?? null,
       }));
     } catch {
-      setState((s) => ({ ...s, busy: false, error: '生成请求失败' }));
+      setState((s) => ({ ...s, busy: false, error: t('生成请求失败', 'Token generation request failed') }));
     }
   };
 
@@ -159,7 +161,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
         setState((s) => ({
           ...s,
           busy: false,
-          error: data.error || '吊销 Token 失败',
+          error: data.error || t('吊销 Token 失败', 'Failed to revoke token'),
         }));
         return;
       }
@@ -172,7 +174,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
         plaintextToken: null,
       }));
     } catch {
-      setState((s) => ({ ...s, busy: false, error: '吊销请求失败' }));
+      setState((s) => ({ ...s, busy: false, error: t('吊销请求失败', 'Revoke request failed') }));
     }
   };
 
@@ -202,7 +204,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
         className="of-modal of-token-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Agent API Token 管理"
+        aria-label={t('Agent API Token 管理', 'Agent API Token Management')}
         data-testid="agent-token-modal"
       >
         <div className="of-modal-header">
@@ -215,7 +217,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
             className="of-modal-close"
             data-testid="agent-token-close-btn"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('关闭', 'Close')}
           >
             <X size={16} />
           </button>
@@ -223,26 +225,30 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
 
         <div className="of-token-body">
           <p className="of-auth-desc">
-            用于本机 Antigravity 的 <strong>gzchart-mcp</strong> 免密码直连当前账号，自动读取 K 线、绘制技术图形、管理价格警报与虚拟模拟盘，并实时推屏刷新。
+            {t(
+              '用于本机 Antigravity 的 gzchart-mcp 免密码直连当前账号，自动读取 K 线、绘制技术图形、管理价格警报与虚拟模拟盘，并实时推屏刷新。',
+              'Use gzchart-mcp to connect AI Agents directly to this account for reading candles, managing drawings, alerts, and paper trades with real-time chart updates.'
+            )}
           </p>
 
           <div className="of-token-status-card" data-testid="agent-token-status">
             {state.loading ? (
-              <span>正在检查 Token 状态...</span>
+              <span>{t('正在检查 Token 状态...', 'Checking token status...')}</span>
             ) : state.configured ? (
               <>
-                <span className="of-token-badge is-active">已启用</span>
+                <span className="of-token-badge is-active">{t('已启用', 'Active')}</span>
                 <code className="of-mono">{state.prefix}</code>
                 {state.createdAt && (
                   <small>
-                    创建于 {new Date(state.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                    {t('创建于 ', 'Created ')}
+                    {new Date(state.createdAt).toLocaleString(getIntlLocale(), { hour12: false })}
                   </small>
                 )}
               </>
             ) : (
               <>
-                <span className="of-token-badge">未配置</span>
-                <span>尚未生成 API Token</span>
+                <span className="of-token-badge">{t('未配置', 'Not configured')}</span>
+                <span>{t('尚未生成 API Token', 'No API token generated yet')}</span>
               </>
             )}
           </div>
@@ -251,7 +257,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
             <div className="of-token-secret-box" data-testid="agent-token-plaintext-box">
               <div className="of-token-secret-warn">
                 <ShieldAlert size={13} />
-                <span>明文 Token 仅展示这一次，请立即复制并填入本机 mcp_config.json：</span>
+                <span>{t('明文 Token 仅展示这一次，请立即复制并填入本机 mcp_config.json：', 'This token is shown only once. Copy it now:')}</span>
               </div>
               <div className="of-token-secret-row">
                 <code className="of-mono" data-testid="agent-token-value">
@@ -264,7 +270,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
                   onClick={() => void copyText(state.plaintextToken!, 'token')}
                 >
                   {copiedToken ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copiedToken ? '已复制' : '复制'}</span>
+                  <span>{copiedToken ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
                 </button>
               </div>
             </div>
@@ -281,7 +287,7 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
               onClick={() => void handleGenerate()}
             >
               <RefreshCw size={13} className={state.busy ? 'of-spin' : ''} />
-              <span>{state.configured ? '重置并生成新 Token' : '生成 API Token'}</span>
+              <span>{state.configured ? t('重置并生成新 Token', 'Rotate Token') : t('生成 API Token', 'Generate API Token')}</span>
             </button>
 
             {state.configured && (
@@ -294,20 +300,20 @@ export function AgentTokenModal({ open, onClose }: AgentTokenModalProps) {
                 onClick={() => void handleRevoke()}
               >
                 <Trash2 size={13} />
-                <span>吊销 Token</span>
+                <span>{t('吊销 Token', 'Revoke Token')}</span>
               </button>
             )}
           </div>
 
           <div className="of-token-snippet-wrap">
             <div className="of-token-snippet-head">
-              <span>Antigravity mcp_config.json 配置片段</span>
+              <span>{t('Antigravity mcp_config.json 配置片段', 'MCP Config Snippet (mcp_config.json)')}</span>
               <button
                 type="button"
                 className="of-rp-link"
                 onClick={() => void copyText(mcpSnippet, 'config')}
               >
-                {copiedConfig ? '✓ 已复制配置' : '复制 JSON'}
+                {copiedConfig ? t('✓ 已复制配置', '✓ Copied') : t('复制 JSON', 'Copy JSON')}
               </button>
             </div>
             <pre className="of-token-pre of-mono">{mcpSnippet}</pre>

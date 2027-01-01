@@ -3,6 +3,7 @@ import {
   summarizeSyncState,
   type SyncedStatePayload,
 } from '../chart/cloudSync';
+import { getIntlLocale, t, tf, useLocale } from '../i18n';
 
 export interface SyncConflictModalProps {
   open: boolean;
@@ -16,8 +17,8 @@ export interface SyncConflictModalProps {
 }
 
 function formatTime(ts: number): string {
-  if (!ts) return '未知时间';
-  return new Date(ts).toLocaleString('zh-CN', {
+  if (!ts) return t('未知时间', 'Unknown');
+  return new Date(ts).toLocaleString(getIntlLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -37,6 +38,7 @@ export function SyncConflictModal({
   onUseLocal,
   onCancel,
 }: SyncConflictModalProps) {
+  useLocale();
   if (!open || !localState || !cloudState) return null;
 
   const localSum = summarizeSyncState(localState);
@@ -47,7 +49,7 @@ export function SyncConflictModal({
       className="of-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="选择要保留的配置版本"
+      aria-label={t('选择要保留的配置版本', 'Choose configuration version to keep')}
       data-testid="sync-conflict-modal"
     >
       <div
@@ -57,7 +59,7 @@ export function SyncConflictModal({
         <div className="of-modal-header">
           <div className="of-modal-title-wrap">
             <Cloud size={16} className="of-modal-icon" />
-            <span className="of-modal-title">检测到本地与云端均有自定义配置</span>
+            <span className="of-modal-title">{t('检测到本地与云端均有自定义配置', 'Local & Cloud Sync Conflict')}</span>
           </div>
           {onCancel && (
             <button
@@ -65,7 +67,7 @@ export function SyncConflictModal({
               className="of-modal-close"
               onClick={onCancel}
               disabled={busy}
-              aria-label="暂不处理"
+              aria-label={t('暂不处理', 'Later')}
             >
               <X size={16} />
             </button>
@@ -74,45 +76,51 @@ export function SyncConflictModal({
 
         <div className="of-sync-conflict-body">
           <p className="of-auth-desc">
-            当前设备与云端账号各自保留了不同的布局或自选设置，请选择本次要保留哪一份作为最新同步基准：
+            {t(
+              '当前设备与云端账号各自保留了不同的布局或自选设置，请选择本次要保留哪一份作为最新同步基准：',
+              'This device and your cloud account have different saved data. Choose which version to keep:'
+            )}
           </p>
 
           <div className="of-sync-compare-grid">
             <div className="of-sync-compare-card is-cloud">
               <div className="of-sync-compare-head">
                 <Cloud size={14} />
-                <span>云端版本</span>
+                <span>{t('云端版本', 'Cloud Version')}</span>
               </div>
               <div className="of-sync-compare-time">
-                更新时间：{formatTime(cloudUpdatedAt)}
+                {t('更新时间：', 'Updated: ')}{formatTime(cloudUpdatedAt)}
               </div>
               <ul className="of-sync-compare-stats">
-                <li>工作区标签：{cloudSum.tabCount} 个</li>
-                <li>自选标的：{cloudSum.watchlistCount} 个</li>
-                <li>图表画线：{cloudSum.drawingCount} 条</li>
-                <li>价格预警：{cloudSum.alertCount} 条</li>
-                <li>自定义周期：{cloudSum.customTfCount} 个</li>
+                <li>{tf('工作区标签：{n} 个', 'Workspace tabs: {n}', { n: cloudSum.tabCount })}</li>
+                <li>{tf('自选标的：{n} 个', 'Watchlist items: {n}', { n: cloudSum.watchlistCount })}</li>
+                <li>{tf('图表画线：{n} 条', 'Drawings: {n}', { n: cloudSum.drawingCount })}</li>
+                <li>{tf('价格预警：{n} 条', 'Alerts: {n}', { n: cloudSum.alertCount })}</li>
+                <li>{tf('自定义周期：{n} 个', 'Custom timeframes: {n}', { n: cloudSum.customTfCount })}</li>
               </ul>
             </div>
 
             <div className="of-sync-compare-card is-local">
               <div className="of-sync-compare-head">
                 <HardDrive size={14} />
-                <span>当前本地版本</span>
+                <span>{t('当前本地版本', 'Local Version')}</span>
               </div>
-              <div className="of-sync-compare-time">当前浏览器实时配置</div>
+              <div className="of-sync-compare-time">{t('当前浏览器实时配置', 'Current browser state')}</div>
               <ul className="of-sync-compare-stats">
-                <li>工作区标签：{localSum.tabCount} 个</li>
-                <li>自选标的：{localSum.watchlistCount} 个</li>
-                <li>图表画线：{localSum.drawingCount} 条</li>
-                <li>价格预警：{localSum.alertCount} 条</li>
-                <li>自定义周期：{localSum.customTfCount} 个</li>
+                <li>{tf('工作区标签：{n} 个', 'Workspace tabs: {n}', { n: localSum.tabCount })}</li>
+                <li>{tf('自选标的：{n} 个', 'Watchlist items: {n}', { n: localSum.watchlistCount })}</li>
+                <li>{tf('图表画线：{n} 条', 'Drawings: {n}', { n: localSum.drawingCount })}</li>
+                <li>{tf('价格预警：{n} 条', 'Alerts: {n}', { n: localSum.alertCount })}</li>
+                <li>{tf('自定义周期：{n} 个', 'Custom timeframes: {n}', { n: localSum.customTfCount })}</li>
               </ul>
             </div>
           </div>
 
           <div className="of-sync-conflict-note">
-            若选择使用云端数据，系统会自动先在当前浏览器留存一份本地备份；若选择覆盖云端，服务端也会自动保留上一个云端版本备份。
+            {t(
+              '若选择使用云端数据，系统会自动先在当前浏览器留存一份本地备份；若选择覆盖云端，服务端也会自动保留上一个云端版本备份。',
+              'Choosing Cloud keeps a local backup first; choosing Local keeps the previous cloud backup on the server.'
+            )}
           </div>
 
           <div className="of-sync-conflict-actions">
@@ -124,7 +132,7 @@ export function SyncConflictModal({
               onClick={onUseCloud}
             >
               <CloudDownload size={14} />
-              <span>{busy ? '正在应用...' : '使用云端数据（推荐）'}</span>
+              <span>{busy ? t('正在应用...', 'Applying...') : t('使用云端数据（推荐）', 'Use Cloud (Recommended)')}</span>
             </button>
             <button
               type="button"
@@ -134,7 +142,7 @@ export function SyncConflictModal({
               onClick={onUseLocal}
             >
               <CloudUpload size={14} />
-              <span>用当前本地数据覆盖云端</span>
+              <span>{t('用当前本地数据覆盖云端', 'Overwrite Cloud with Local')}</span>
             </button>
           </div>
         </div>

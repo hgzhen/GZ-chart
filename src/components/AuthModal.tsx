@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Lock, LogIn, User, UserPlus, X } from 'lucide-react';
 import { loginAccount, registerAccount, type AuthUser } from '../chart/cloudSync';
+import { useLocale } from '../i18n';
 
 export interface AuthModalProps {
   open: boolean;
@@ -9,6 +10,7 @@ export interface AuthModalProps {
 }
 
 export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
+  const { t } = useLocale();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -41,15 +43,15 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
     if (submitting) return;
     const cleanUser = username.trim();
     if (cleanUser.length < 2 || cleanUser.length > 24) {
-      setError('用户名需为 2~24 位字符');
+      setError(t('用户名需为 2~24 位字符', 'Username must be 2–24 characters'));
       return;
     }
     if (password.length < 6) {
-      setError('密码至少需要 6 位');
+      setError(t('密码至少需要 6 位', 'Password must be at least 6 characters'));
       return;
     }
     if (mode === 'register' && password !== confirmPassword) {
-      setError('两次输入的密码不一致');
+      setError(t('两次输入的密码不一致', 'Passwords do not match'));
       return;
     }
 
@@ -64,7 +66,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
       setConfirmPassword('');
       onAuthSuccess(user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败，请重试');
+      setError(err instanceof Error ? err.message : t('操作失败，请重试', 'Request failed, please try again'));
     } finally {
       setSubmitting(false);
     }
@@ -75,7 +77,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
       className="of-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="账号登录与云端同步"
+      aria-label={t('账号登录与云端同步', 'Account & Cloud Sync')}
       data-testid="auth-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose();
@@ -93,7 +95,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
               <UserPlus size={16} className="of-modal-icon" />
             )}
             <span className="of-modal-title">
-              {mode === 'login' ? '登录云端工作区' : '注册新账号'}
+              {mode === 'login' ? t('登录云端工作区', 'Sign In to Cloud Sync') : t('注册新账号', 'Create Account')}
             </span>
           </div>
           <button
@@ -102,7 +104,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
             onClick={() => {
               if (!submitting) onClose();
             }}
-            aria-label="关闭"
+            aria-label={t('关闭', 'Close')}
           >
             <X size={16} />
           </button>
@@ -117,7 +119,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
             data-testid="auth-tab-login"
             onClick={() => setMode('login')}
           >
-            登录已有账号
+            {t('登录已有账号', 'Sign In')}
           </button>
           <button
             type="button"
@@ -127,24 +129,27 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
             data-testid="auth-tab-register"
             onClick={() => setMode('register')}
           >
-            注册新账号
+            {t('注册新账号', 'Register')}
           </button>
         </div>
 
         <form className="of-auth-form" onSubmit={handleSubmit}>
           <p className="of-auth-desc">
-            登录后将自动在多设备间同步标签页、图表布局、画线、指标、自选列表、自定义周期、样式模板、预警与回放记录。
+            {t(
+              '登录后将自动在多设备间同步标签页、图表布局、画线、指标、自选列表、自定义周期、样式模板、预警与回放记录。',
+              'Sign in to sync tabs, layouts, drawings, indicators, watchlists, custom timeframes, templates, alerts, and replay saves across devices.'
+            )}
           </p>
 
           <label className="of-auth-field">
-            <span>用户名</span>
+            <span>{t('用户名', 'Username')}</span>
             <div className="of-auth-input-wrap">
               <User size={14} />
               <input
                 type="text"
                 name="username"
                 autoComplete="username"
-                placeholder="2~24 位中英文、数字、_ 或 -"
+                placeholder={t('2~24 位中英文、数字、_ 或 -', '2–24 letters, digits, _ or -')}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 disabled={submitting}
@@ -155,14 +160,14 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
           </label>
 
           <label className="of-auth-field">
-            <span>密码</span>
+            <span>{t('密码', 'Password')}</span>
             <div className="of-auth-input-wrap">
               <Lock size={14} />
               <input
                 type="password"
                 name="password"
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                placeholder="至少 6 位字符"
+                placeholder={t('至少 6 位字符', 'At least 6 characters')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={submitting}
@@ -173,14 +178,14 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
 
           {mode === 'register' && (
             <label className="of-auth-field">
-              <span>确认密码</span>
+              <span>{t('确认密码', 'Confirm Password')}</span>
               <div className="of-auth-input-wrap">
                 <Lock size={14} />
                 <input
                   type="password"
                   name="confirmPassword"
                   autoComplete="new-password"
-                  placeholder="再次输入密码"
+                  placeholder={t('再次输入密码', 'Re-enter password')}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   disabled={submitting}
@@ -205,7 +210,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
               }}
               disabled={submitting}
             >
-              先以访客看盘
+              {t('先以访客看盘', 'Continue as Guest')}
             </button>
             <button
               type="submit"
@@ -214,10 +219,10 @@ export function AuthModal({ open, onClose, onAuthSuccess }: AuthModalProps) {
               data-testid="auth-submit-btn"
             >
               {submitting
-                ? '提交中...'
+                ? t('提交中...', 'Submitting...')
                 : mode === 'login'
-                  ? '登录并同步'
-                  : '注册并登录'}
+                  ? t('登录并同步', 'Sign In & Sync')
+                  : t('注册并登录', 'Create & Sign In')}
             </button>
           </div>
         </form>

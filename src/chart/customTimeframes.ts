@@ -1,5 +1,6 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { notifySyncedStorageChange } from './cloudSync';
+import { t } from '../i18n';
 
 export const BUILTIN_TIMEFRAMES = ['1', '5', '15', '30', '60', '240', 'D', 'W', 'M'] as const;
 
@@ -206,12 +207,12 @@ interface WorkspaceInternalLike {
   setTimeframeFavorite?: (tf: string, on: boolean) => void;
 }
 
-const UNIT_OPTIONS: Array<{ id: CustomTfUnit; label: string }> = [
-  { id: 'min', label: '分' },
-  { id: 'h', label: '时' },
-  { id: 'D', label: '天' },
-  { id: 'W', label: '周' },
-  { id: 'M', label: '月' },
+const UNIT_OPTIONS: Array<{ id: CustomTfUnit; labelZh: string; labelEn: string }> = [
+  { id: 'min', labelZh: '分', labelEn: 'm' },
+  { id: 'h', labelZh: '时', labelEn: 'h' },
+  { id: 'D', labelZh: '天', labelEn: 'D' },
+  { id: 'W', labelZh: '周', labelEn: 'W' },
+  { id: 'M', labelZh: '月', labelEn: 'M' },
 ];
 
 export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
@@ -256,7 +257,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
   const submitCustomTf = (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed) {
-      errorText = '请输入周期数值';
+      errorText = t('请输入周期数值', 'Enter a timeframe value');
       enhanceMenuDom();
       return;
     }
@@ -269,7 +270,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     }
 
     if (!canon) {
-      errorText = '格式或范围无效（如 3 / 2h / 8h）';
+      errorText = t('格式或范围无效（如 3 / 2h / 8h）', 'Invalid format or range (e.g. 3 / 2h / 8h)');
       enhanceMenuDom();
       return;
     }
@@ -319,7 +320,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
         const heading = list.ownerDocument.createElement('li');
         heading.className = 'gz-custom-tf-heading';
         heading.setAttribute('role', 'presentation');
-        heading.textContent = '自定义周期';
+        heading.textContent = t('自定义周期', 'Custom Timeframes');
         list.insertBefore(heading, li);
       }
 
@@ -328,8 +329,8 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
         const del = list.ownerDocument.createElement('button');
         del.type = 'button';
         del.className = 'gz-custom-tf-del';
-        del.title = '删除自定义周期';
-        del.setAttribute('aria-label', `删除自定义周期 ${formatTimeframeShort(id)}`);
+        del.title = t('删除自定义周期', 'Remove custom timeframe');
+        del.setAttribute('aria-label', `${t('删除自定义周期', 'Remove custom timeframe')} ${formatTimeframeShort(id)}`);
         del.textContent = '×';
         const onDeleteClick = (ev: Event) => {
           ev.preventDefault();
@@ -364,7 +365,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
 
     const title = doc.createElement('div');
     title.className = 'gz-custom-tf-title';
-    title.textContent = '+ 自定义周期';
+    title.textContent = t('+ 自定义周期', '+ Custom Timeframe');
     footer.appendChild(title);
 
     const formRow = doc.createElement('div');
@@ -374,9 +375,9 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     input.type = 'text';
     input.inputMode = 'decimal';
     input.className = 'gz-custom-tf-input';
-    input.placeholder = '如 3 或 8h';
+    input.placeholder = t('如 3 或 8h', 'e.g. 3 or 8h');
     input.value = draftInput;
-    input.setAttribute('aria-label', '自定义周期数值');
+    input.setAttribute('aria-label', t('自定义周期数值', 'Custom timeframe value'));
     input.addEventListener('input', () => {
       draftInput = input.value;
       if (errorText) {
@@ -396,7 +397,7 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     const addBtn = doc.createElement('button');
     addBtn.type = 'button';
     addBtn.className = 'gz-custom-tf-add';
-    addBtn.textContent = '添加';
+    addBtn.textContent = t('添加', 'Add');
     addBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -410,13 +411,13 @@ export function wireCustomTimeframeMenu(ws: VelaWorkspace): () => void {
     const unitsRow = doc.createElement('div');
     unitsRow.className = 'gz-custom-tf-units';
     unitsRow.setAttribute('role', 'group');
-    unitsRow.setAttribute('aria-label', '自定义周期单位');
+    unitsRow.setAttribute('aria-label', t('自定义周期单位', 'Custom timeframe unit'));
 
     for (const u of UNIT_OPTIONS) {
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = `gz-custom-tf-unit-btn${draftUnit === u.id ? ' active' : ''}`;
-      btn.textContent = u.label;
+      btn.textContent = t(u.labelZh, u.labelEn);
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();

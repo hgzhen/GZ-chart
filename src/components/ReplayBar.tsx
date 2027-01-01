@@ -25,6 +25,7 @@ import {
   formatReplayTfLabel,
   type ReplaySaveRecord,
 } from '../chart/replaySavesStore';
+import { t, tf, useLocale } from '../i18n';
 
 export interface ReplayBarProps {
   symbol: string;
@@ -77,9 +78,9 @@ function formatRecordStats(rec: ReplaySaveRecord, includeClosed = false): string
   const ord = snap.pendingOrders.length;
   const trd = snap.closedTrades.length;
   const bal = Math.round(snap.balance).toLocaleString('en-US');
-  const parts = [`持仓 ${pos}`, `挂单 ${ord}`];
-  if (includeClosed) parts.push(`已平 ${trd}`);
-  parts.push(`余额 $${bal}`);
+  const parts = [tf('持仓 {n}', 'Pos {n}', { n: pos }), tf('挂单 {n}', 'Ord {n}', { n: ord })];
+  if (includeClosed) parts.push(tf('已平 {n}', 'Closed {n}', { n: trd }));
+  parts.push(`${t('余额', 'Bal')} $${bal}`);
   return parts.join(' · ');
 }
 
@@ -112,6 +113,7 @@ export function ReplayBar({
   onClearAutoCheckpoint,
   onExitReplay,
 }: ReplayBarProps) {
+  useLocale();
   const [dateInput, setDateInput] = useState('2024-06-10');
   const [timeInput, setTimeInput] = useState('00:00');
   const [savesOpen, setSavesOpen] = useState(false);
@@ -219,10 +221,10 @@ export function ReplayBar({
   };
 
   return (
-    <div className="of-replay-bar" role="toolbar" aria-label="K线回放控制条">
+    <div className="of-replay-bar" role="toolbar" aria-label={t('K线回放控制条', 'Bar Replay Toolbar')}>
       <div className="of-rb-group">
         <span className={`of-rb-badge ${pickingCut ? 'picking' : replayActive ? 'live' : ''}`}>
-          {pickingCut ? '选择回放起点' : replayActive ? '回放中' : 'K线回放'}
+          {pickingCut ? t('选择回放起点', 'Select Cut Bar') : replayActive ? t('回放中', 'Replaying') : t('K线回放', 'Bar Replay')}
         </span>
 
         <button
@@ -230,10 +232,10 @@ export function ReplayBar({
           className={`of-btn of-rb-btn ${pickingCut ? 'of-btn-primary' : ''}`}
           disabled={replayLoading}
           onClick={onTogglePickCut}
-          title="点击图表任意 K 线切入回放"
+          title={t('点击图表任意 K 线切入回放', 'Click any bar on chart to start replay')}
         >
           <Scissors size={13} />
-          <span>{pickingCut ? '正在选点 (Esc取消)' : '选择起点'}</span>
+          <span>{pickingCut ? t('正在选点 (Esc取消)', 'Picking (Esc cancel)') : t('选择起点', 'Pick Bar')}</span>
         </button>
 
         {autoCheckpoint && !replayActive && (
@@ -243,23 +245,23 @@ export function ReplayBar({
             data-testid="rb-resume-last-btn"
             disabled={replayLoading}
             onClick={() => onResumeRecord(autoCheckpoint)}
-            title={`恢复上次断点：${autoCheckpoint.symbol} ${formatReplayTfLabel(autoCheckpoint.timeframe)} @ ${formatReplaySaveTime(autoCheckpoint.cursorTime)}（${formatRecordStats(autoCheckpoint)}）`}
+            title={`${t('恢复上次断点：', 'Resume checkpoint: ')}${autoCheckpoint.symbol} ${formatReplayTfLabel(autoCheckpoint.timeframe)} @ ${formatReplaySaveTime(autoCheckpoint.cursorTime)}（${formatRecordStats(autoCheckpoint)}）`}
           >
             <RotateCcw size={12} />
-            <span>续播上次</span>
+            <span>{t('续播上次', 'Resume')}</span>
             <span className="of-rb-resume-sub of-mono">
               {formatReplaySymbolShort(autoCheckpoint.symbol)}{' '}
               {formatReplayTfLabel(autoCheckpoint.timeframe)} ·{' '}
               {formatReplayShortTime(autoCheckpoint.cursorTime)}
               {autoCheckpoint.brokerSnapshot.positions.length > 0
-                ? ` · 持仓${autoCheckpoint.brokerSnapshot.positions.length}`
+                ? ` · ${t('持仓', 'Pos')}${autoCheckpoint.brokerSnapshot.positions.length}`
                 : ''}
             </span>
           </button>
         )}
 
         {pickingCut && (
-          <span className="of-rb-hint">请直接在图表中点击一根历史 K 线作为回放起点</span>
+          <span className="of-rb-hint">{t('请直接在图表中点击一根历史 K 线作为回放起点', 'Click a historical bar to start replay')}</span>
         )}
 
         <div className="of-rb-quick">
@@ -268,31 +270,31 @@ export function ReplayBar({
             className="of-rb-chip"
             disabled={replayLoading}
             onClick={() => onQuickStart(100)}
-            title="从倒数第 100 根 K 线开始回放"
+            title={t('从倒数第 100 根 K 线开始回放', 'Start 100 bars back')}
           >
-            回退100根
+            {t('回退100根', '-100 bars')}
           </button>
           <button
             type="button"
             className="of-rb-chip"
             disabled={replayLoading}
             onClick={() => onQuickStart(300)}
-            title="从倒数第 300 根 K 线开始回放"
+            title={t('从倒数第 300 根 K 线开始回放', 'Start 300 bars back')}
           >
-            回退300根
+            {t('回退300根', '-300 bars')}
           </button>
           <button
             type="button"
             className="of-rb-chip"
             disabled={replayLoading}
             onClick={() => onQuickStart('half')}
-            title="从当前已加载历史数据的中点开始回放"
+            title={t('从当前已加载历史数据的中点开始回放', 'Start from midpoint')}
           >
-            从中间开始
+            {t('从中间开始', 'Midpoint')}
           </button>
         </div>
 
-        <div className="of-rb-date-wrap" title="直接跳转到指定历史日期与分钟进行全周期回放 (Alt+G)">
+        <div className="of-rb-date-wrap" title={t('直接跳转到指定历史日期与分钟进行全周期回放 (Alt+G)', 'Jump to date/time for replay (Alt+G)')}>
           <Calendar size={12} color="var(--of-text-muted)" />
           <input
             type="date"
@@ -314,7 +316,7 @@ export function ReplayBar({
             disabled={replayLoading || !dateInput}
             onClick={() => onJumpToDate(`${dateInput} ${timeInput || '00:00'}`)}
           >
-            跳转
+            {t('跳转', 'Go')}
           </button>
           {onOpenGoToTime && (
             <button
@@ -322,7 +324,7 @@ export function ReplayBar({
               className="of-rb-chip"
               disabled={replayLoading}
               onClick={onOpenGoToTime}
-              title="打开高级时间跳转弹窗 (Alt+G)"
+              title={t('打开高级时间跳转弹窗 (Alt+G)', 'Open Go to Time modal (Alt+G)')}
             >
               Alt+G
             </button>
@@ -332,7 +334,7 @@ export function ReplayBar({
         {replayLoading && (
           <span className="of-rb-loading">
             <Loader2 size={12} className="of-spin" />
-            <span>正在加载历史K线…</span>
+            <span>{t('正在加载历史K线…', 'Loading historical bars…')}</span>
           </span>
         )}
       </div>
@@ -343,10 +345,10 @@ export function ReplayBar({
           className={`of-btn of-rb-btn ${playing ? 'of-btn-primary' : ''}`}
           disabled={!replayActive}
           onClick={onTogglePlay}
-          title="播放 / 暂停 (Space)"
+          title={t('播放 / 暂停 (Space)', 'Play / Pause (Space)')}
         >
           {playing ? <Pause size={13} /> : <Play size={13} />}
-          <span>{playing ? '暂停' : '播放'}</span>
+          <span>{playing ? t('暂停', 'Pause') : t('播放', 'Play')}</span>
         </button>
 
         <button
@@ -354,20 +356,20 @@ export function ReplayBar({
           className="of-btn of-rb-btn"
           disabled={!replayActive}
           onClick={onStep}
-          title="前进 1 根 K 线 (→)"
+          title={t('前进 1 根 K 线 (→)', 'Step forward 1 bar (→)')}
         >
           <SkipForward size={13} />
-          <span>步进</span>
+          <span>{t('步进', 'Step')}</span>
         </button>
 
-        <div className="of-rb-speeds" role="group" aria-label="回放倍速">
+        <div className="of-rb-speeds" role="group" aria-label={t('回放倍速', 'Replay speed')}>
           {SPEED_OPTIONS.map((sp) => (
             <button
               key={sp.ms}
               type="button"
               className={`of-rb-speed-btn ${intervalMs === sp.ms ? 'active' : ''}`}
               onClick={() => onChangeSpeed(sp.ms)}
-              title={`每根 K 线间隔 ${sp.ms}ms`}
+              title={tf('每根 K 线间隔 {ms}ms', '{ms}ms per bar', { ms: sp.ms })}
             >
               {sp.label}
             </button>
@@ -375,10 +377,10 @@ export function ReplayBar({
         </div>
 
         {replayActive && (
-          <div className="of-rb-progress of-mono" title={`当前品种: ${symbol}`}>
+          <div className="of-rb-progress of-mono" title={symbol}>
             <span>{formatCursorTime(cursorTime)}</span>
             <span className="of-rb-sep">·</span>
-            <span>剩余 {remaining} 根</span>
+            <span>{tf('剩余 {n} 根', '{n} left', { n: remaining })}</span>
             {currentPrice !== undefined && (
               <>
                 <span className="of-rb-sep">·</span>
@@ -413,10 +415,10 @@ export function ReplayBar({
             if (!savesOpen) updateDropdownPosition();
             setSavesOpen((v) => !v);
           }}
-          title="查看上次自动断点与已保存的回放存档（含当时订单快照）"
+          title={t('查看上次自动断点与已保存的回放存档（含当时订单快照）', 'View auto-checkpoint and saved replay states')}
         >
           <History size={13} />
-          <span>回放记录</span>
+          <span>{t('回放记录', 'Saves')}</span>
           {totalSavesCount > 0 && (
             <span className="of-rb-saves-count of-mono">({totalSavesCount})</span>
           )}
@@ -427,20 +429,20 @@ export function ReplayBar({
           type="button"
           className={`of-chip ${panelExpanded ? 'active' : ''}`}
           onClick={onTogglePanel}
-          title="展开 / 收起虚拟交易与绩效分析面板"
+          title={t('展开 / 收起虚拟交易与绩效分析面板', 'Toggle replay trading panel')}
         >
           {panelExpanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-          <span>模拟交易面板</span>
+          <span>{t('模拟交易面板', 'Trading Panel')}</span>
         </button>
 
         <button
           type="button"
           className="of-btn of-rb-btn of-rb-exit"
           onClick={onExitReplay}
-          title="退出回放模式并返回实时行情（自动保留本次断点与订单快照）"
+          title={t('退出回放模式并返回实时行情（自动保留本次断点与订单快照）', 'Exit replay and return to live market')}
         >
           <X size={13} />
-          <span>退出回放</span>
+          <span>{t('退出回放', 'Exit Replay')}</span>
         </button>
       </div>
 
@@ -450,12 +452,12 @@ export function ReplayBar({
           className="of-rb-saves-dropdown"
           data-testid="rb-saves-dropdown"
           role="menu"
-          aria-label="回放记录"
+          aria-label={t('回放记录', 'Replay Saves')}
           style={{ top: menuPos.top, left: menuPos.left }}
         >
           <div className="of-rb-save-dd-header">
-            <span className="of-rb-save-dd-title">回放存档与续播</span>
-            <span className="of-rb-save-dd-sub of-mono">{totalSavesCount} 条记录</span>
+            <span className="of-rb-save-dd-title">{t('回放存档与续播', 'Replay Checkpoints')}</span>
+            <span className="of-rb-save-dd-sub of-mono">{tf('{n} 条记录', '{n} saved', { n: totalSavesCount })}</span>
           </div>
 
           {replayActive && cursorTime && (
@@ -471,7 +473,7 @@ export function ReplayBar({
                   }}
                 >
                   <Bookmark size={13} />
-                  <span>保存当前进度为存档</span>
+                  <span>{t('保存当前进度为存档', 'Save Checkpoint')}</span>
                 </button>
               ) : (
                 <form
@@ -489,14 +491,14 @@ export function ReplayBar({
                     maxLength={40}
                     value={saveNameInput}
                     onChange={(e) => setSaveNameInput(e.target.value)}
-                    placeholder="输入存档名称（留空自动命名）"
+                    placeholder={t('输入存档名称（留空自动命名）', 'Name (optional)')}
                   />
                   <button
                     type="submit"
                     className="of-ws-dd-confirm-btn primary"
                     data-testid="rb-save-submit"
                   >
-                    保存
+                    {t('保存', 'Save')}
                   </button>
                   <button
                     type="button"
@@ -506,7 +508,7 @@ export function ReplayBar({
                       setSaveNameInput('');
                     }}
                   >
-                    取消
+                    {t('取消', 'Cancel')}
                   </button>
                 </form>
               )}
@@ -518,7 +520,7 @@ export function ReplayBar({
               <div className="of-rb-save-card" data-testid="rb-auto-checkpoint-card">
                 <div className="of-rb-save-card-main">
                   <div className="of-rb-save-card-title-row">
-                    <span className="of-rb-save-pill">上次自动断点</span>
+                    <span className="of-rb-save-pill">{t('上次自动断点', 'Auto Checkpoint')}</span>
                     <span className="of-rb-save-time of-mono">
                       {formatReplaySymbolShort(autoCheckpoint.symbol)}{' '}
                       {formatReplayTfLabel(autoCheckpoint.timeframe)}
@@ -538,13 +540,13 @@ export function ReplayBar({
                     data-testid="rb-auto-resume-btn"
                     onClick={() => handleTriggerResume(autoCheckpoint)}
                   >
-                    续播
+                    {t('续播', 'Resume')}
                   </button>
                   <button
                     type="button"
                     className="of-ws-dd-action-btn danger"
                     data-testid="rb-auto-clear-btn"
-                    title="清除自动断点"
+                    title={t('清除自动断点', 'Clear checkpoint')}
                     onClick={onClearAutoCheckpoint}
                   >
                     <Trash2 size={12} />
@@ -555,13 +557,13 @@ export function ReplayBar({
           )}
 
           <div className="of-rb-save-list-head">
-            <span>手动存档 ({manualSaves.length})</span>
+            <span>{t('手动存档', 'Manual Saves')} ({manualSaves.length})</span>
           </div>
 
           <div className="of-rb-save-list" data-testid="rb-manual-saves-list">
             {manualSaves.length === 0 ? (
               <div className="of-rb-save-empty">
-                暂无手动存档；回放时可随时保存多个时间段节点（含当时持仓/挂单）
+                {t('暂无手动存档；回放时可随时保存多个时间段节点（含当时持仓/挂单）', 'No manual saves yet.')}
               </div>
             ) : (
               manualSaves.map((rec) => {
@@ -584,20 +586,20 @@ export function ReplayBar({
                         maxLength={40}
                         value={editingName}
                         onChange={(e) => setEditingName(e.target.value)}
-                        placeholder="输入存档名称"
+                        placeholder={t('输入存档名称', 'Save name')}
                       />
                       <button
                         type="submit"
                         className="of-ws-dd-action-btn confirm"
                         data-testid="rb-save-rename-save"
-                        title="保存"
+                        title={t('保存', 'Save')}
                       >
                         <Check size={13} />
                       </button>
                       <button
                         type="button"
                         className="of-ws-dd-action-btn"
-                        title="取消"
+                        title={t('取消', 'Cancel')}
                         onClick={() => {
                           setEditingId(null);
                           setEditingName('');
@@ -634,13 +636,13 @@ export function ReplayBar({
                         data-testid={`rb-save-resume-${rec.id}`}
                         onClick={() => handleTriggerResume(rec)}
                       >
-                        续播
+                        {t('续播', 'Resume')}
                       </button>
                       <button
                         type="button"
                         className="of-ws-dd-action-btn"
                         data-testid={`rb-save-rename-${rec.id}`}
-                        title="重命名存档"
+                        title={t('重命名存档', 'Rename save')}
                         onClick={() => {
                           setCreatingSave(false);
                           setEditingId(rec.id);
@@ -653,7 +655,7 @@ export function ReplayBar({
                         type="button"
                         className="of-ws-dd-action-btn danger"
                         data-testid={`rb-save-delete-${rec.id}`}
-                        title="删除存档"
+                        title={t('删除存档', 'Delete save')}
                         onClick={() => onDeleteManualRecord(rec.id)}
                       >
                         <Trash2 size={12} />

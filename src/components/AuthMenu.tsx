@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { AuthUser, SyncStatus } from '../chart/cloudSync';
+import { getIntlLocale, t, tf, useLocale } from '../i18n';
 
 export interface AuthMenuProps {
   user: AuthUser | null;
@@ -29,14 +30,14 @@ export interface AuthMenuProps {
 }
 
 function formatRelativeTime(ts: number): string {
-  if (!ts || !Number.isFinite(ts)) return '尚未同步';
+  if (!ts || !Number.isFinite(ts)) return t('尚未同步', 'Not synced yet');
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 15) return '刚刚已同步';
-  if (diffSec < 60) return `${diffSec} 秒前同步`;
+  if (diffSec < 15) return t('刚刚已同步', 'Synced just now');
+  if (diffSec < 60) return tf('{n} 秒前同步', 'Synced {n}s ago', { n: diffSec });
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前同步`;
+  if (diffMin < 60) return tf('{n} 分钟前同步', 'Synced {n}m ago', { n: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} 小时前同步`;
+  if (diffHr < 24) return tf('{n} 小时前同步', 'Synced {n}h ago', { n: diffHr });
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
     d.getMinutes()
@@ -48,12 +49,12 @@ function getStatusLabel(
   lastSyncedAt: number,
   syncError: string | null
 ): string {
-  if (syncStatus === 'syncing') return '正在同步到云端...';
-  if (syncStatus === 'remote_newer') return '检测到另一台设备有更新';
-  if (syncStatus === 'conflict') return '存在同步版本冲突，请处理';
-  if (syncStatus === 'error') return syncError || '云端同步异常';
+  if (syncStatus === 'syncing') return t('正在同步到云端...', 'Syncing to cloud...');
+  if (syncStatus === 'remote_newer') return t('检测到另一台设备有更新', 'Newer update on another device');
+  if (syncStatus === 'conflict') return t('存在同步版本冲突，请处理', 'Sync conflict detected');
+  if (syncStatus === 'error') return syncError || t('云端同步异常', 'Cloud sync error');
   if (syncStatus === 'synced') return formatRelativeTime(lastSyncedAt);
-  return '已开启云端同步';
+  return t('已开启云端同步', 'Cloud sync enabled');
 }
 
 export function AuthMenu({
@@ -72,6 +73,7 @@ export function AuthMenu({
   onSyncPullNow,
   onLogout,
 }: AuthMenuProps) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -103,10 +105,10 @@ export function AuthMenu({
           data-testid="auth-login-btn"
           onClick={onOpenAuthModal}
           disabled={authLoading}
-          title="登录或注册账号，跨设备同步图表布局与自选列表"
+          title={t('登录或注册账号，跨设备同步图表布局与自选列表', 'Sign in or register to sync layouts and watchlists')}
         >
           <LogIn size={13} />
-          <span>{authLoading ? '检查中' : '登录'}</span>
+          <span>{authLoading ? t('检查中', 'Checking') : t('登录', 'Sign In')}</span>
         </button>
       </div>
     );
@@ -165,7 +167,8 @@ export function AuthMenu({
               </div>
               {remoteNewerAt && syncStatus === 'remote_newer' && (
                 <div className="of-auth-dd-sub">
-                  云端更新时间：{new Date(remoteNewerAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                  {t('云端更新时间：', 'Updated: ')}
+                  {new Date(remoteNewerAt).toLocaleTimeString(getIntlLocale(), { hour12: false })}
                 </div>
               )}
             </div>
@@ -181,13 +184,13 @@ export function AuthMenu({
               onClick={() => onToggleAutoSync(!autoSyncEnabled)}
             >
               <div className="of-auth-dd-toggle-text">
-                <span>实时自动同步</span>
+                <span>{t('实时自动同步', 'Auto Sync')}</span>
                 <span className="of-auth-dd-toggle-sub">
                   {autoSyncEnabled
                     ? deferredSyncPending
-                      ? '回放/操作结束后自动同步'
-                      : '云端更新免确认 · 冲突以云端为准'
-                    : '已暂停 · 发现更新时手动确认'}
+                      ? t('回放/操作结束后自动同步', 'Syncs after replay/action finishes')
+                      : t('云端更新免确认 · 冲突以云端为准', 'Silent updates · Cloud wins conflicts')
+                    : t('已暂停 · 发现更新时手动确认', 'Paused · Confirm updates manually')}
                 </span>
               </div>
               <span className={`of-switch${autoSyncEnabled ? ' is-checked' : ''}`}>
@@ -206,7 +209,7 @@ export function AuthMenu({
               }}
             >
               <CloudUpload size={14} />
-              <span>立即保存到云端</span>
+              <span>{t('立即保存到云端', 'Save to Cloud Now')}</span>
             </button>
 
             <button
@@ -220,7 +223,7 @@ export function AuthMenu({
               }}
             >
               <CloudDownload size={14} />
-              <span>从云端拉取最新</span>
+              <span>{t('从云端拉取最新', 'Pull Latest from Cloud')}</span>
             </button>
 
             {onOpenAgentToken && (
@@ -252,10 +255,10 @@ export function AuthMenu({
               }}
             >
               <LogOut size={14} />
-              <span>退出登录</span>
+              <span>{t('退出登录', 'Sign Out')}</span>
             </button>
           </div>
-          <div className="of-auth-dd-foot">退出后会保留当前设备上的本地布局与自选</div>
+          <div className="of-auth-dd-foot">{t('退出后会保留当前设备上的本地布局与自选', 'Local layouts and watchlists stay on this device')}</div>
         </div>
       )}
     </div>

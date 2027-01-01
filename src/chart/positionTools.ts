@@ -2,6 +2,7 @@ import type { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { notifySyncedStorageChange } from './cloudSync';
 import { estimateTimeframeMs } from './marketProvider';
 import { getActiveChartBars } from './replayOverlay';
+import { t, tf } from '../i18n';
 
 export const LONG_POSITION_TYPE = 'position_long';
 export const SHORT_POSITION_TYPE = 'position_short';
@@ -141,7 +142,7 @@ function formatPointDistance(delta: number, refPrice: number, symbol: string): s
   }
   const absRef = Math.abs(refPrice);
   const digits = absRef >= 50 ? 2 : absRef >= 2 ? 3 : 5;
-  return `${Math.abs(delta).toFixed(digits)}点`;
+  return `${Math.abs(delta).toFixed(digits)}${t('点', ' pts')}`;
 }
 
 function formatLevelPrice(price: number, symbol: string): string {
@@ -214,14 +215,14 @@ interface PositionInstanceLike {
 
 function replaceMergedPositionTools(tools: ToolbarToolEntry[]): ToolbarToolEntry[] {
   const out: ToolbarToolEntry[] = [];
-  for (const t of tools) {
-    if (t.type === 'position') {
+  for (const tool of tools) {
+    if (tool.type === 'position') {
       out.push(
-        { type: LONG_POSITION_TYPE, label: '多头仓位', icon: LONG_POSITION_ICON },
-        { type: SHORT_POSITION_TYPE, label: '空头仓位', icon: SHORT_POSITION_ICON }
+        { type: LONG_POSITION_TYPE, label: t('多头仓位', 'Long Position'), icon: LONG_POSITION_ICON },
+        { type: SHORT_POSITION_TYPE, label: t('空头仓位', 'Short Position'), icon: SHORT_POSITION_ICON }
       );
-    } else if (t.type !== LONG_POSITION_TYPE && t.type !== SHORT_POSITION_TYPE) {
-      out.push(t);
+    } else if (tool.type !== LONG_POSITION_TYPE && tool.type !== SHORT_POSITION_TYPE) {
+      out.push(tool);
     }
   }
   return out;
@@ -407,7 +408,11 @@ export function installPositionDirectionLock(
     const ratio = typeof this.rr === 'function' ? this.rr() : 0;
     const profit = loss * ratio;
     const size = typeof this.positionSize === 'function' ? this.positionSize() : 0;
-    return `盈利 +${formatUsdAmount(profit)} · 亏损 -${formatUsdAmount(loss)} · 仓位 ${formatPositionQty(size)}`;
+    return tf(
+      '盈利 +{p} · 亏损 -{l} · 仓位 {q}',
+      'Profit +{p} · Risk -{l} · Qty {q}',
+      { p: formatUsdAmount(profit), l: formatUsdAmount(loss), q: formatPositionQty(size) }
+    );
   };
 
   proto.targetLabel = function patchedTargetLabel(this: PositionInstanceLike) {
@@ -417,9 +422,9 @@ export function installPositionDirectionLock(
     const dist = formatPointDistance(Math.abs(p.target - p.entry), p.entry, sym);
     const pct = (this.rewardPct?.() ?? 0).toFixed(2);
     if (this.showPrices) {
-      return `止盈 +${dist} (+${pct}%) @ ${formatLevelPrice(p.target, sym)}`;
+      return `${t('止盈', 'TP')} +${dist} (+${pct}%) @ ${formatLevelPrice(p.target, sym)}`;
     }
-    return `止盈 +${dist} (+${pct}%)`;
+    return `${t('止盈', 'TP')} +${dist} (+${pct}%)`;
   };
 
   proto.stopLabel = function patchedStopLabel(this: PositionInstanceLike) {
@@ -429,9 +434,9 @@ export function installPositionDirectionLock(
     const dist = formatPointDistance(Math.abs(p.entry - p.stop), p.entry, sym);
     const pct = (this.riskPct?.() ?? 0).toFixed(2);
     if (this.showPrices) {
-      return `止损 -${dist} (-${pct}%) @ ${formatLevelPrice(p.stop, sym)}`;
+      return `${t('止损', 'SL')} -${dist} (-${pct}%) @ ${formatLevelPrice(p.stop, sym)}`;
     }
-    return `止损 -${dist} (-${pct}%)`;
+    return `${t('止损', 'SL')} -${dist} (-${pct}%)`;
   };
 }
 
@@ -628,7 +633,7 @@ function installDrawingPopupMemoryPatch(port: DrawingPortLike | undefined): void
   const origDragHandle = popupProto.dragHandle;
   popupProto.dragHandle = function patchedDragHandle(this: DrawingPopupProtoLike) {
     const btn = origDragHandle.call(this);
-    btn.title = '拖动工具栏位置（双击恢复自动定位）';
+    btn.title = t('拖动工具栏位置（双击恢复自动定位）', 'Drag toolbar position (double-click to reset)');
     btn.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !this.el) return;
       const startX = e.clientX;

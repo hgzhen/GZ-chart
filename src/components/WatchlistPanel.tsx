@@ -26,6 +26,7 @@ import {
   type WatchlistItem,
 } from '../chart/watchlistStore';
 import type { OpenSymbolSearchOpts } from './SidePanels';
+import { translateMarketLabel, useLocale } from '../i18n';
 
 export interface WatchlistQuoteRow extends WatchlistItem {
   price: number | null;
@@ -292,6 +293,7 @@ export function WatchlistPanel({
   setAllCollapsed,
   clearAll,
 }: WatchlistPanelProps) {
+  const { locale, t, tf } = useLocale();
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [topFilterId, setTopFilterId] = useState<'all' | string>('all');
   const [listMenuOpen, setListMenuOpen] = useState(false);
@@ -580,7 +582,7 @@ export function WatchlistPanel({
       data-testid={`watchlist-move-menu-${row.display}`}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="of-wl-popover-title">移动到分类</div>
+      <div className="of-wl-popover-title">{t('移动到分类', 'Move to Group')}</div>
       <button
         type="button"
         className={`of-wl-popover-item ${!row.groupId ? 'active' : ''}`}
@@ -589,7 +591,7 @@ export function WatchlistPanel({
           setMoveMenuSymbol(null);
         }}
       >
-        <span>未分类</span>
+        <span>{t('未分类', 'Ungrouped')}</span>
         {!row.groupId && <Check size={12} />}
       </button>
       {topGroups.map((tg) => {
@@ -683,7 +685,7 @@ export function WatchlistPanel({
           type="button"
           className={`of-wl-flag-btn ${r.flagged ? 'is-flagged' : ''}`}
           data-testid={`watchlist-flag-${r.display}`}
-          title={r.flagged ? '取消标记' : '添加红色标记'}
+          title={r.flagged ? t('取消标记', 'Remove flag') : t('添加红色标记', 'Flag symbol')}
           onClick={(e) => {
             e.stopPropagation();
             toggleFlag(r.symbol);
@@ -699,7 +701,7 @@ export function WatchlistPanel({
           </span>
           <span
             className={`of-wl-live-dot ${hasQuote ? 'is-live' : ''}`}
-            title={hasQuote ? '实时行情已连接' : '等待报价'}
+            title={hasQuote ? t('实时行情已连接', 'Live feed connected') : t('等待报价', 'Waiting for quote')}
           />
         </div>
 
@@ -726,7 +728,7 @@ export function WatchlistPanel({
             type="button"
             className="of-wl-row-act-btn"
             data-testid={`watchlist-move-${r.display}`}
-            title="移动分类 / 子分类"
+            title={t('移动分类 / 子分类', 'Move to group')}
             onClick={(e) => {
               e.stopPropagation();
               setMoveMenuSymbol((cur) => (cur === r.symbol ? null : r.symbol));
@@ -738,7 +740,7 @@ export function WatchlistPanel({
             type="button"
             className="of-wl-row-act-btn danger"
             data-testid={`watchlist-remove-${r.display}`}
-            title={`从自选删除 ${r.display}`}
+            title={tf('从自选删除 {sym}', 'Remove {sym}', { sym: r.display })}
             onClick={(e) => {
               e.stopPropagation();
               removeItem(r.symbol);
@@ -765,9 +767,9 @@ export function WatchlistPanel({
               setMoreMenuOpen(false);
               setListMenuOpen((o) => !o);
             }}
-            title="选择自选表视图 / 分类"
+            title={t('选择自选表视图 / 分类', 'Select watchlist / group')}
           >
-            <span>{activeTopFilterGroup ? activeTopFilterGroup.name : 'Watchlist'}</span>
+            <span>{activeTopFilterGroup ? activeTopFilterGroup.name : t('自选列表', 'Watchlist')}</span>
             <ChevronDown size={13} />
           </button>
 
@@ -781,7 +783,7 @@ export function WatchlistPanel({
                   setListMenuOpen(false);
                 }}
               >
-                <span>Watchlist（全部分类）</span>
+                <span>{t('Watchlist（全部分类）', 'Watchlist (All Groups)')}</span>
                 <span className="of-mono of-wl-muted">{items.length}</span>
               </button>
               <div className="of-wl-popover-divider" />
@@ -811,7 +813,7 @@ export function WatchlistPanel({
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Plus size={12} /> 新建主分类
+                  <Plus size={12} /> {t('新建主分类', 'New Group')}
                 </span>
               </button>
             </div>
@@ -825,7 +827,9 @@ export function WatchlistPanel({
             data-testid="watchlist-add-btn"
             onClick={() => openSearchForGroup()}
             title={
-              selectedGroupPath ? `添加商品到「${selectedGroupPath}」` : '添加商品到自选列表'
+              selectedGroupPath
+                ? tf('添加商品到「{g}」', 'Add symbol to "{g}"', { g: selectedGroupPath })
+                : t('添加商品到自选列表', 'Add symbol to watchlist')
             }
           >
             <Plus size={16} />
@@ -835,7 +839,7 @@ export function WatchlistPanel({
             className="of-wl-icon-btn"
             data-testid="watchlist-expand-toggle-btn"
             onClick={() => setAllCollapsed(!allCollapsed)}
-            title={allCollapsed ? '展开全部分类' : '折叠全部分类'}
+            title={allCollapsed ? t('展开全部分类', 'Expand all') : t('折叠全部分类', 'Collapse all')}
           >
             <Scan size={15} />
           </button>
@@ -847,7 +851,7 @@ export function WatchlistPanel({
               setListMenuOpen(false);
               setMoreMenuOpen((o) => !o);
             }}
-            title="更多操作"
+            title={t('更多操作', 'More actions')}
           >
             <MoreHorizontal size={16} />
           </button>
@@ -855,7 +859,7 @@ export function WatchlistPanel({
             type="button"
             className="of-wl-icon-btn"
             onClick={onClose}
-            title="关闭自选列表"
+            title={t('关闭自选列表', 'Close watchlist')}
           >
             <X size={15} />
           </button>
@@ -872,7 +876,7 @@ export function WatchlistPanel({
                   setNewTopName('');
                 }}
               >
-                <span>+ 新建主分类</span>
+                <span>{t('+ 新建主分类', '+ New Group')}</span>
               </button>
               <button
                 type="button"
@@ -882,7 +886,7 @@ export function WatchlistPanel({
                   setAllCollapsed(false);
                 }}
               >
-                <span>展开全部分类</span>
+                <span>{t('展开全部分类', 'Expand All')}</span>
               </button>
               <button
                 type="button"
@@ -892,7 +896,7 @@ export function WatchlistPanel({
                   setAllCollapsed(true);
                 }}
               >
-                <span>折叠全部分类</span>
+                <span>{t('折叠全部分类', 'Collapse All')}</span>
               </button>
               <button
                 type="button"
@@ -902,7 +906,7 @@ export function WatchlistPanel({
                   setShowSearchBar((s) => !s);
                 }}
               >
-                <span>{showSearchBar ? '隐藏搜索框' : '显示搜索框'}</span>
+                <span>{showSearchBar ? t('隐藏搜索框', 'Hide Search') : t('显示搜索框', 'Show Search')}</span>
               </button>
               {items.length > 0 && (
                 <>
@@ -916,7 +920,7 @@ export function WatchlistPanel({
                       clearAll();
                     }}
                   >
-                    <span>清空全部商品</span>
+                    <span>{t('清空全部商品', 'Clear All Symbols')}</span>
                   </button>
                 </>
               )}
@@ -933,7 +937,7 @@ export function WatchlistPanel({
             <input
               className="of-wl-search-input"
               data-testid="watchlist-search-input"
-              placeholder="筛选自选或全市场搜索 (如 BTC, EURUSD, USTEC)..."
+              placeholder={t('筛选自选或全市场搜索 (如 BTC, EURUSD, USTEC)...', 'Filter or search symbols (e.g. BTC, ETH)...')}
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
             />
@@ -942,7 +946,7 @@ export function WatchlistPanel({
                 type="button"
                 className="of-wl-search-clear"
                 onClick={() => setFilterText('')}
-                title="清空搜索"
+                title={t('清空搜索', 'Clear')}
               >
                 <X size={12} />
               </button>
@@ -951,7 +955,7 @@ export function WatchlistPanel({
           {normalizedActive && !hasSymbol(normalizedActive) && (
             <div className="of-wl-quickadd">
               <span className="of-mono of-wl-quickadd-sym" title={normalizedActive}>
-                当前: {normalizedActive}
+                {t('当前:', 'Active:')} {normalizedActive}
               </span>
               <button
                 type="button"
@@ -965,7 +969,7 @@ export function WatchlistPanel({
                 }
               >
                 <Plus size={11} />
-                <span>{selectedGroup ? `加入「${selectedGroup.name}」` : '加入自选'}</span>
+                <span>{selectedGroup ? tf('加入「{g}」', 'Add to "{g}"', { g: selectedGroup.name }) : t('加入自选', 'Add')}</span>
               </button>
             </div>
           )}
@@ -978,17 +982,17 @@ export function WatchlistPanel({
           type="button"
           className={`of-wl-flag-filter-btn ${onlyFlagged ? 'active' : ''}`}
           data-testid="watchlist-flag-filter-btn"
-          title={onlyFlagged ? '显示全部商品' : '仅看已标记商品'}
+          title={onlyFlagged ? t('显示全部商品', 'Show all') : t('仅看已标记商品', 'Show flagged only')}
           onClick={() => setOnlyFlagged((f) => !f)}
         >
           <Bookmark size={12} fill={onlyFlagged ? 'currentColor' : 'none'} />
         </button>
         {(
           [
-            { key: 'symbol', label: '商品', alignRight: false },
-            { key: 'price', label: '最新价', alignRight: true },
-            { key: 'change', label: '涨跌', alignRight: true },
-            { key: 'changePct', label: '涨跌%', alignRight: true },
+            { key: 'symbol', label: t('商品', 'Symbol'), alignRight: false },
+            { key: 'price', label: t('最新价', 'Last'), alignRight: true },
+            { key: 'change', label: t('涨跌', 'Chg'), alignRight: true },
+            { key: 'changePct', label: t('涨跌%', 'Chg%'), alignRight: true },
           ] as const
         ).map((col) => {
           const activeSort = sortBy?.key === col.key ? sortBy.dir : null;
@@ -1000,7 +1004,7 @@ export function WatchlistPanel({
               className={`of-wl-colhead-btn ${col.alignRight ? 'right' : ''} ${
                 activeSort ? 'is-sorted' : ''
               }`}
-              title="点击切换排序（自定义 → 降/升序）"
+              title={t('点击切换排序（自定义 → 降/升序）', 'Click to toggle sort')}
               onClick={() => toggleSort(col.key)}
             >
               <span>{col.label}</span>
@@ -1024,7 +1028,7 @@ export function WatchlistPanel({
             <input
               className="of-wl-inline-input"
               data-testid="watchlist-new-group-input"
-              placeholder="输入主分类名..."
+              placeholder={t('输入主分类名...', 'Group name...')}
               autoFocus
               maxLength={28}
               value={newTopName}
@@ -1206,7 +1210,7 @@ export function WatchlistPanel({
                         type="button"
                         className="of-wl-sec-btn"
                         data-testid={`watchlist-add-sub-${g.id}`}
-                        title={`在「${g.name}」下添加子分类`}
+                        title={tf('在「{g}」下添加子分类', 'Add subgroup in "{g}"', { g: g.name })}
                         onClick={() => {
                           setSelectedGroupId(g.id);
                           if (g.collapsed) toggleGroupCollapsed(g.id);
@@ -1221,7 +1225,7 @@ export function WatchlistPanel({
                         type="button"
                         className="of-wl-sec-btn"
                         data-testid={`watchlist-add-sym-${g.id}`}
-                        title={`添加商品到「${g.name}」`}
+                        title={tf('添加商品到「{g}」', 'Add symbol to "{g}"', { g: g.name })}
                         onClick={() => {
                           setSelectedGroupId(g.id);
                           openSearchForGroup(g.id);
@@ -1233,7 +1237,7 @@ export function WatchlistPanel({
                         type="button"
                         className="of-wl-sec-btn"
                         data-testid={`watchlist-rename-group-${g.id}`}
-                        title={`重命名「${g.name}」`}
+                        title={tf('重命名「{g}」', 'Rename "{g}"', { g: g.name })}
                         onClick={() => {
                           setCreatingSubParentId(null);
                           setRenamingGroupId(g.id);
@@ -1246,7 +1250,7 @@ export function WatchlistPanel({
                         type="button"
                         className="of-wl-sec-btn danger"
                         data-testid={`watchlist-delete-group-${g.id}`}
-                        title={`删除「${g.name}」`}
+                        title={tf('删除「{g}」', 'Delete "{g}"', { g: g.name })}
                         onClick={() => removeGroup(g.id)}
                       >
                         <Trash2 size={11} />
@@ -1269,7 +1273,7 @@ export function WatchlistPanel({
                       <input
                         className="of-wl-inline-input"
                         data-testid="watchlist-new-sub-input"
-                        placeholder={`在 ${g.name} 下新建子分类...`}
+                        placeholder={tf('在 {g} 下新建子分类...', 'New subgroup in {g}...', { g: g.name })}
                         autoFocus
                         maxLength={28}
                         value={newSubName}
@@ -1502,7 +1506,7 @@ export function WatchlistPanel({
                                     className="of-wl-empty-hint is-sub"
                                     onClick={() => openSearchForGroup(sub.id)}
                                   >
-                                    + 添加商品到「{sub.name}」
+                                    + {tf('添加商品到「{s}」', 'Add to "{s}"', { s: sub.name })}
                                   </button>
                                 )}
                           </div>
@@ -1516,14 +1520,14 @@ export function WatchlistPanel({
                     creatingSubParentId !== g.id &&
                     !isFiltering && (
                       <div className="of-wl-empty-cat-row">
-                        <span>暂无商品</span>
+                        <span>{t('暂无商品', 'No symbols')}</span>
                         <div style={{ display: 'flex', gap: 6 }}>
                           <button
                             type="button"
                             className="of-wl-empty-action"
                             onClick={() => openSearchForGroup(g.id)}
                           >
-                            + 商品
+                            + {t('商品', 'Symbol')}
                           </button>
                           <button
                             type="button"
@@ -1533,7 +1537,7 @@ export function WatchlistPanel({
                               setNewSubName('');
                             }}
                           >
-                            + 子分类
+                            + {t('子分类', 'Subgroup')}
                           </button>
                         </div>
                       </div>
@@ -1582,7 +1586,7 @@ export function WatchlistPanel({
                     <ChevronRight size={13} />
                   )}
                 </span>
-                <span className="of-wl-sec-title">未分类</span>
+                <span className="of-wl-sec-title">{t('未分类', 'Ungrouped')}</span>
                 <span className="of-wl-sub-count of-mono">{rowsByGroupId.ungrouped.length}</span>
               </div>
               {(!ungroupedCollapsed || isFiltering) &&
@@ -1594,13 +1598,13 @@ export function WatchlistPanel({
         {qLower.length >= 1 && (
           <div className="of-wl-search-hits">
             <div className="of-wl-search-hits-head">
-              <span>{searching ? '全市场搜索中...' : `全市场添加 (${searchHits.length})`}</span>
+              <span>{searching ? t('全市场搜索中...', 'Searching...') : tf('全市场添加 ({n})', 'Search Results ({n})', { n: searchHits.length })}</span>
               <button
                 type="button"
                 className="of-rp-link"
                 onClick={() => openSearchForGroup(selectedGroup?.id ?? null, filterText.trim())}
               >
-                分类弹窗
+                {t('分类弹窗', 'Full Search')}
               </button>
             </div>
             {searchHits.map((h, i) => {
@@ -1623,7 +1627,7 @@ export function WatchlistPanel({
                   </div>
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                     {h.categoryLabel && (
-                      <span className="of-symsearch-badge cat">{h.categoryLabel}</span>
+                      <span className="of-symsearch-badge cat">{translateMarketLabel(h.categoryLabel, locale)}</span>
                     )}
                     <button
                       type="button"
@@ -1632,11 +1636,11 @@ export function WatchlistPanel({
                       title={
                         selectedGroup
                           ? inTarget
-                            ? `从「${selectedGroup.name}」移出`
-                            : `加入「${selectedGroup.name}」`
+                            ? tf('从「{g}」移出', 'Remove from "{g}"', { g: selectedGroup.name })
+                            : tf('加入「{g}」', 'Add to "{g}"', { g: selectedGroup.name })
                           : inWatch
-                            ? '从自选移出'
-                            : '加入自选'
+                            ? t('从自选移出', 'Remove from watchlist')
+                            : t('加入自选', 'Add to watchlist')
                       }
                       onClick={(e) => {
                         e.stopPropagation();

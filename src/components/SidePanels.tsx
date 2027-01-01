@@ -17,6 +17,7 @@ import {
   type MarketSourceFilter,
 } from '../chart/watchlistStore';
 import type { SidePanelId } from './RightRail';
+import { t as tr, useLocale } from '../i18n';
 
 export interface ScriptIndicatorSummary {
   id: string;
@@ -93,6 +94,16 @@ const PANEL_WIDTHS: Record<Exclude<SidePanelId, null>, number> = {
   alerts: 380,
 };
 
+const PANEL_TITLES_EN: Record<Exclude<SidePanelId, null>, string> = {
+  watchlist: 'Watchlist',
+  screener: 'Multi-Asset Screener',
+  options: 'Options Screener',
+  calendar: 'Economic Calendar',
+  pine: 'Pine Editor (PineTS)',
+  explore: 'Explore Orderflow',
+  alerts: 'Alerts',
+};
+
 const PANEL_TITLES: Record<Exclude<SidePanelId, null>, string> = {
   watchlist: '自选列表',
   screener: '多资产筛选器',
@@ -158,6 +169,7 @@ export function SidePanels({
     clearAll,
   } = useWatchlist();
 
+  const { t, tf } = useLocale();
   const [quotesBySymbol, setQuotesBySymbol] = useState<Record<string, QuoteSnapshot>>({});
   const [filterText, setFilterText] = useState('');
   const [activeGroupId, setActiveGroupId] = useState<'all' | 'ungrouped' | string>('all');
@@ -169,7 +181,7 @@ export function SidePanels({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [runningPine, setRunningPine] = useState(false);
   const [pineLog, setPineLog] = useState<ConsoleEntry[]>([
-    { kind: 'info', text: 'PineTS 实盘引擎就绪（支持 Pine v2/v3/v4 自动升级与 v5 原生运行）。' },
+    { kind: 'info', text: tr('PineTS 实盘引擎就绪（支持 Pine v2/v3/v4 自动升级与 v5 原生运行）。', 'PineTS engine ready (Pine v2/v3/v4 auto-upgrade & v5 native).') },
   ]);
   const [optType, setOptType] = useState<'ALL' | 'C' | 'P'>('ALL');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -426,7 +438,7 @@ export function SidePanels({
             className="of-ws-icon-btn"
             style={{ position: 'absolute', right: 3, top: 3 }}
             onClick={() => setFilterText('')}
-            title="清空搜索"
+            title={t('清空搜索', 'Clear')}
           >
             <X size={12} />
           </button>
@@ -443,7 +455,7 @@ export function SidePanels({
         className={`of-chip of-chip-sm ${activeGroupId === 'all' ? 'active' : ''}`}
         onClick={() => setActiveGroupId('all')}
       >
-        <span>全部</span>
+        <span>{t('全部', 'All')}</span>
         <span className="of-chip-count of-mono">{items.length}</span>
       </button>
 
@@ -471,7 +483,7 @@ export function SidePanels({
           className={`of-chip of-chip-sm ${activeGroupId === 'ungrouped' ? 'active' : ''}`}
           onClick={() => setActiveGroupId('ungrouped')}
         >
-          <span>未分类</span>
+          <span>{t('未分类', 'Ungrouped')}</span>
           <span className="of-chip-count of-mono">{groupCounts.ungrouped}</span>
         </button>
       )}
@@ -517,8 +529,8 @@ export function SidePanels({
       <div className="of-dock-header">
         <span>
           {activePanel === 'screener'
-            ? `${PANEL_TITLES[activePanel]} (${items.length})`
-            : PANEL_TITLES[activePanel]}
+            ? `${t(PANEL_TITLES[activePanel], PANEL_TITLES_EN[activePanel])} (${items.length})`
+            : t(PANEL_TITLES[activePanel], PANEL_TITLES_EN[activePanel])}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {activePanel === 'alerts' && (
@@ -527,13 +539,13 @@ export function SidePanels({
               className="of-btn of-btn-xs"
               data-testid="alerts-create-btn"
               onClick={() => setAlertCreateSeq((n) => n + 1)}
-              title="创建价格警报"
+              title={t('创建价格警报', 'Create price alert')}
             >
               <Plus size={12} />
-              <span>创建</span>
+              <span>{t('创建', 'New')}</span>
             </button>
           )}
-          <button className="of-ws-icon-btn" onClick={onClose} title="关闭面板">
+          <button className="of-ws-icon-btn" onClick={onClose} title={t('关闭面板', 'Close panel')}>
             <X size={15} />
           </button>
         </div>
@@ -542,18 +554,18 @@ export function SidePanels({
       <div className="of-dock-body">
         {activePanel === 'screener' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {renderSearchBar('筛选多资产列表 (如 BTC, USTEC, TSLA)...')}
+            {renderSearchBar(t('筛选多资产列表 (如 BTC, USTEC, TSLA)...', 'Filter symbols (e.g. BTC, ETH)...'))}
             {groups.length > 0 && renderCustomCategoryBar()}
             {items.length === 0 ? (
               <div className="of-watch-empty">
-                <div>暂无自选标的，点击下方按钮挑选你想监控的品种。</div>
+                <div>{t('暂无自选标的，点击下方按钮挑选你想监控的品种。', 'No watchlist symbols yet.')}</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 10, justifyContent: 'center' }}>
                   <button
                     type="button"
                     className="of-btn of-btn-primary of-btn-xs"
                     onClick={() => openSearchWithContext('')}
                   >
-                    <Plus size={12} /> 添加标的
+                    <Plus size={12} /> {t('添加标的', 'Add Symbol')}
                   </button>
                 </div>
               </div>
@@ -561,11 +573,11 @@ export function SidePanels({
               <table className="of-table">
                 <thead>
                   <tr>
-                    <th>品种</th>
-                    <th style={{ textAlign: 'right' }}>最新价</th>
-                    <th style={{ textAlign: 'right' }}>涨跌幅</th>
-                    <th style={{ textAlign: 'right' }}>买一 / 卖一</th>
-                    <th style={{ textAlign: 'right' }}>成交量</th>
+                    <th>{t('品种', 'Symbol')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('最新价', 'Last')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('涨跌幅', 'Chg%')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('买一 / 卖一', 'Bid / Ask')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('成交量', 'Volume')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -616,23 +628,23 @@ export function SidePanels({
         {activePanel === 'options' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', gap: 6 }}>
-              {(['ALL', 'C', 'P'] as const).map((t) => (
+              {(['ALL', 'C', 'P'] as const).map((ot) => (
                 <button
-                  key={t}
-                  className={`of-chip ${optType === t ? 'active' : ''}`}
-                  onClick={() => setOptType(t)}
+                  key={ot}
+                  className={`of-chip ${optType === ot ? 'active' : ''}`}
+                  onClick={() => setOptType(ot)}
                 >
-                  {t === 'ALL' ? '全部 (Calls & Puts)' : t === 'C' ? '看涨 (Calls)' : '看跌 (Puts)'}
+                  {ot === 'ALL' ? t('全部 (Calls & Puts)', 'All (Calls & Puts)') : ot === 'C' ? t('看涨 (Calls)', 'Calls') : t('看跌 (Puts)', 'Puts')}
                 </button>
               ))}
             </div>
             <table className="of-table">
               <thead>
                 <tr>
-                  <th>合约 (Deribit 参考)</th>
+                  <th>{t('合约 (Deribit 参考)', 'Contract (Deribit Ref)')}</th>
                   <th style={{ textAlign: 'right' }}>IV%</th>
                   <th style={{ textAlign: 'right' }}>Delta</th>
-                  <th style={{ textAlign: 'right' }}>买/卖价</th>
+                  <th style={{ textAlign: 'right' }}>{t('买/卖价', 'Bid/Ask')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -665,18 +677,18 @@ export function SidePanels({
           <table className="of-table">
             <thead>
               <tr>
-                <th>时间 (UTC)</th>
-                <th>事件</th>
-                <th style={{ textAlign: 'right' }}>公布 / 预期 / 前值</th>
+                <th>{t('时间 (UTC)', 'Time (UTC)')}</th>
+                <th>{t('事件', 'Event')}</th>
+                <th style={{ textAlign: 'right' }}>{t('公布 / 预期 / 前值', 'Actual / Est / Prev')}</th>
               </tr>
             </thead>
             <tbody>
               {[
-                { time: '13:30', region: 'USD', title: '初请失业金人数', actual: '215K', forecast: '220K', prev: '218K', high: true },
-                { time: '13:30', region: 'USD', title: 'GDP 年化季率修正值', actual: '2.8%', forecast: '2.8%', prev: '3.0%', high: true },
-                { time: '15:00', region: 'USD', title: '成屋签约销售指数月率', actual: '-', forecast: '1.2%', prev: '7.4%', high: false },
-                { time: '23:30', region: 'JPY', title: '东京核心 CPI 年率', actual: '-', forecast: '2.1%', prev: '1.8%', high: true },
-                { time: '10:00', region: 'EUR', title: '欧元区 CPI 年率初值', actual: '-', forecast: '2.3%', prev: '2.0%', high: true },
+                { time: '13:30', region: 'USD', title: t('初请失业金人数', 'Initial Jobless Claims'), actual: '215K', forecast: '220K', prev: '218K', high: true },
+                { time: '13:30', region: 'USD', title: t('GDP 年化季率修正值', 'GDP QoQ (Revised)'), actual: '2.8%', forecast: '2.8%', prev: '3.0%', high: true },
+                { time: '15:00', region: 'USD', title: t('成屋签约销售指数月率', 'Pending Home Sales MoM'), actual: '-', forecast: '1.2%', prev: '7.4%', high: false },
+                { time: '23:30', region: 'JPY', title: t('东京核心 CPI 年率', 'Tokyo Core CPI YoY'), actual: '-', forecast: '2.1%', prev: '1.8%', high: true },
+                { time: '10:00', region: 'EUR', title: t('欧元区 CPI 年率初值', 'Eurozone CPI Flash YoY'), actual: '-', forecast: '2.3%', prev: '2.0%', high: true },
               ].map((ev, i) => (
                 <tr key={i}>
                   <td className="of-mono" style={{ whiteSpace: 'nowrap' }}>
@@ -714,7 +726,7 @@ export function SidePanels({
                   onClick={() => void executePine('add')}
                 >
                   <Play size={12} />
-                  <span>{runningPine ? '编译中...' : '添加到图表'}</span>
+                  <span>{runningPine ? t('编译中...', 'Compiling...') : t('添加到图表', 'Add to Chart')}</span>
                 </button>
                 {editingId && (
                   <button
@@ -722,10 +734,10 @@ export function SidePanels({
                     data-testid="pine-update-chart-btn"
                     disabled={runningPine}
                     onClick={() => void executePine('update')}
-                    title="热更新当前选中的图表指标"
+                    title={t('热更新当前选中的图表指标', 'Hot-update selected chart indicator')}
                   >
                     <RefreshCw size={12} />
-                    <span>更新指标</span>
+                    <span>{t('更新指标', 'Update')}</span>
                   </button>
                 )}
                 <button
@@ -733,10 +745,10 @@ export function SidePanels({
                   data-testid="pine-save-personal-btn"
                   disabled={runningPine || !pineCode.trim()}
                   onClick={() => void handleSaveToPersonalFolder()}
-                  title={activePersonalId ? '保存修改到个人指标夹并同步图表实例' : '将当前脚本保存到个人指标夹'}
+                  title={activePersonalId ? t('保存修改到个人指标夹并同步图表实例', 'Save changes & sync instances') : t('将当前脚本保存到个人指标夹', 'Save to My Scripts')}
                 >
                   <Save size={12} />
-                  <span>{activePersonalId ? '保存修改' : '保存到个人指标夹'}</span>
+                  <span>{activePersonalId ? t('保存修改', 'Save Changes') : t('保存到个人指标夹', 'Save Script')}</span>
                 </button>
               </div>
 
@@ -745,10 +757,10 @@ export function SidePanels({
                   className="of-btn"
                   data-testid="pine-new-script-btn"
                   onClick={handleNewPersonalDraft}
-                  title="新建空白指标脚本"
+                  title={t('新建空白指标脚本', 'New blank script')}
                 >
                   <Plus size={12} />
-                  <span>新建</span>
+                  <span>{t('新建', 'New')}</span>
                 </button>
                 <input
                   ref={fileInputRef}
@@ -757,9 +769,9 @@ export function SidePanels({
                   style={{ display: 'none' }}
                   onChange={(e) => void handleImportFile(e)}
                 />
-                <button className="of-btn" onClick={() => fileInputRef.current?.click()} title="从本地导入 TradingView 脚本文件">
+                <button className="of-btn" onClick={() => fileInputRef.current?.click()} title={t('从本地导入脚本文件', 'Import script file')}>
                   <Upload size={12} />
-                  <span>导入</span>
+                  <span>{t('导入', 'Import')}</span>
                 </button>
               </div>
             </div>
@@ -771,15 +783,15 @@ export function SidePanels({
                 data-testid="pine-name-input"
                 value={pineName}
                 onChange={(e) => setPineName(e.target.value)}
-                placeholder={`指标名称（留空自动取自源码：${extractPineIndicatorTitle(pineCode) || '未命名指标'}）`}
+                placeholder={tf('指标名称（留空自动取自源码：{n}）', 'Script name (auto: {n})', { n: extractPineIndicatorTitle(pineCode) || t('未命名指标', 'Untitled') })}
               />
               {activePersonalId && (
-                <span className="of-pine-bound-badge" title="当前正在编辑个人指标夹中的脚本">
-                  <span>个人指标</span>
+                <span className="of-pine-bound-badge" title={t('当前正在编辑个人指标夹中的脚本', 'Editing saved script')}>
+                  <span>{t('个人指标', 'Saved')}</span>
                   <button
                     type="button"
                     className="of-pine-bound-clear"
-                    title="解除关联（另存为新指标）"
+                    title={t('解除关联（另存为新指标）', 'Unlink (Save As new)')}
                     onClick={() => setActivePersonalId(null)}
                   >
                     <X size={10} />
@@ -790,7 +802,7 @@ export function SidePanels({
 
             {scriptIndicators.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-                <span style={{ fontSize: 10, color: 'var(--of-text-muted)' }}>图表运行中:</span>
+                <span style={{ fontSize: 10, color: 'var(--of-text-muted)' }}>{t('图表运行中:', 'On chart:')}</span>
                 {scriptIndicators.map((ind) => (
                   <div
                     key={ind.id}
@@ -823,15 +835,15 @@ export function SidePanels({
               <div className="of-pine-folder-head">
                 <span className="of-pine-folder-title">
                   <Folder size={12} />
-                  <span>个人指标夹 ({personalIndicators.length})</span>
+                  <span>{t('个人指标夹', 'My Scripts')} ({personalIndicators.length})</span>
                 </span>
                 <span style={{ fontSize: 10, color: 'var(--of-text-muted)' }}>
-                  顶部「指标」弹窗也可随时管理与添加
+                  {t('顶部「指标」弹窗也可随时管理与添加', 'Also available in Indicators modal')}
                 </span>
               </div>
               {personalIndicators.length === 0 ? (
                 <div className="of-pine-folder-empty">
-                  暂无保存的脚本，点击上方「保存到个人指标夹」即可跨设备同步保留。
+                  {t('暂无保存的脚本，点击上方「保存到个人指标夹」即可跨设备同步保留。', 'No saved scripts yet. Click "Save Script" to keep and sync them.')}
                 </div>
               ) : (
                 <div className="of-pine-folder-list">
@@ -871,9 +883,9 @@ export function SidePanels({
                                 title: item.name,
                               });
                             }}
-                            title="直接添加到当前图表"
+                            title={t('直接添加到当前图表', 'Add to chart')}
                           >
-                            添加
+                            {t('添加', 'Add')}
                           </button>
                           <button
                             type="button"
@@ -890,9 +902,9 @@ export function SidePanels({
                             onBlur={() => {
                               if (isDelConfirm) setConfirmPersonalDelId(null);
                             }}
-                            title={isDelConfirm ? '再次点击确认删除' : '删除此个人指标'}
+                            title={isDelConfirm ? t('再次点击确认删除', 'Click again to confirm') : t('删除此个人指标', 'Delete saved script')}
                           >
-                            {isDelConfirm ? '确认' : '删'}
+                            {isDelConfirm ? t('确认', 'OK') : t('删', 'Del')}
                           </button>
                         </div>
                       </div>
@@ -906,7 +918,7 @@ export function SidePanels({
               value={pineCode}
               onChange={(e) => setPineCode(e.target.value)}
               spellCheck={false}
-              placeholder="在此粘贴 TradingView Pine Script (支持 v2/v3/v4/v5)..."
+              placeholder={t('在此粘贴 Pine Script (支持 v2/v3/v4/v5)...', 'Paste Pine Script here (v2/v3/v4/v5)...')}
               style={{
                 flex: 1,
                 minHeight: 220,
@@ -961,23 +973,23 @@ export function SidePanels({
         {activePanel === 'explore' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ fontSize: 12, color: 'var(--of-text-muted)' }}>
-              一键启动订单流与看盘预设：
+              {t('一键启动订单流与看盘预设：', 'One-click chart & orderflow presets:')}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <button className="of-btn" onClick={() => onApplyPreset('footprint')}>
-                <Plus size={13} /> 足迹图 (Footprint)
+                <Plus size={13} /> {t('足迹图 (Footprint)', 'Footprint')}
               </button>
               <button className="of-btn" onClick={() => onApplyPreset('vp')}>
-                <Plus size={13} /> 成交量分布 (VP)
+                <Plus size={13} /> {t('成交量分布 (VP)', 'Volume Profile')}
               </button>
               <button className="of-btn" onClick={() => onApplyPreset('candles')}>
-                标准蜡烛图
+                {t('标准蜡烛图', 'Candlesticks')}
               </button>
               <button className="of-btn" onClick={() => onApplyPreset('layout4')}>
-                四宫格多图联动
+                {t('四宫格多图联动', '4-Chart Grid')}
               </button>
               <button className="of-btn" onClick={() => onApplyPreset('replay')}>
-                K线回放 (Replay)
+                {t('K线回放 (Replay)', 'Bar Replay')}
               </button>
             </div>
           </div>

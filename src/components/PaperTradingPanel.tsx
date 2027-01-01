@@ -16,6 +16,7 @@ import {
   type PaperPosition,
 } from '../chart/paperBroker';
 import { formatOverlayPrice } from '../chart/replayOverlay';
+import { useLocale } from '../i18n';
 
 export interface PaperQuickOrderDraft {
   symbol: string;
@@ -89,6 +90,7 @@ export function PaperTradingPanel({
   quickOrderDraft,
   onClearQuickOrderDraft,
 }: PaperTradingPanelProps) {
+  const { t, tf } = useLocale();
   const snap = useSyncExternalStore(
     (cb) => paperBroker.subscribe(cb),
     () => paperBroker.getSnapshot()
@@ -692,14 +694,14 @@ export function PaperTradingPanel({
     <section
       className={`of-replay-panel of-paper-panel ${expanded ? 'expanded' : 'collapsed'}`}
       data-testid="paper-trading-panel"
-      aria-label="虚拟账户模拟交易与绩效面板"
+      aria-label={t('虚拟账户模拟交易与绩效面板', 'Paper Trading Panel')}
     >
       {/* Always-visible Summary Bar */}
       <div className="of-rp-topbar">
         <div className="of-pt-head-left">
-          <span className="of-pt-badge" title="与回放账户完全隔离的实时行情虚拟模拟账户">
+          <span className="of-pt-badge" title={t('与回放账户完全隔离的实时行情虚拟模拟账户', 'Live-price simulated trading account')}>
             <span className="of-pt-live-dot" />
-            模拟账户
+            {t('模拟账户', 'Paper')}
             <small>{snap.config.leverage}x</small>
             {snap.config.slippageBps > 0 && <small>{snap.config.slippageBps}bps</small>}
           </span>
@@ -707,12 +709,12 @@ export function PaperTradingPanel({
           <div className="of-rp-tabs" role="tablist">
             {(
               [
-                ['trade', '下单'],
-                ['positions', `持仓 (${snap.positions.length})`],
-                ['orders', `挂单 (${snap.pendingOrders.length})`],
-                ['history', `历史 (${snap.closedTrades.length})`],
-                ['analytics', '统计'],
-                ['settings', '账户'],
+                ['trade', t('下单', 'Order')],
+                ['positions', `${t('持仓', 'Positions')} (${snap.positions.length})`],
+                ['orders', `${t('挂单', 'Orders')} (${snap.pendingOrders.length})`],
+                ['history', `${t('历史', 'History')} (${snap.closedTrades.length})`],
+                ['analytics', t('统计', 'Analytics')],
+                ['settings', t('账户', 'Account')],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -735,34 +737,34 @@ export function PaperTradingPanel({
 
         <div className="of-rp-kpis of-mono">
           <div className="of-rp-kpi">
-            <span>净值</span>
+            <span>{t('净值', 'Equity')}</span>
             <strong data-testid="paper-kpi-equity">{formatMoney(margin.equity)}</strong>
           </div>
           <div className="of-rp-kpi">
-            <span>余额</span>
+            <span>{t('余额', 'Balance')}</span>
             <strong>{formatMoney(margin.balance)}</strong>
           </div>
           <div className="of-rp-kpi">
-            <span>浮盈</span>
+            <span>{t('浮盈', 'uPnL')}</span>
             <strong className={margin.unrealizedPnl >= 0 ? 'of-up' : 'of-down'}>
               {formatMoney(margin.unrealizedPnl, true)}
             </strong>
           </div>
-          <div className="of-rp-kpi" title={`已用保证金 / 可用保证金 (${margin.leverage}x 杠杆)`}>
-            <span>保证金</span>
+          <div className="of-rp-kpi" title={tf('已用保证金 / 可用保证金 ({lev}x 杠杆)', 'Used / Free margin ({lev}x)', { lev: margin.leverage })}>
+            <span>{t('保证金', 'Margin')}</span>
             <strong>
               {formatMoney(margin.usedMargin)} / {formatMoney(margin.freeMargin)}
               {margin.marginLevelPct !== null ? ` (${margin.marginLevelPct.toFixed(0)}%)` : ''}
             </strong>
           </div>
           <div className="of-rp-kpi">
-            <span>胜率</span>
+            <span>{t('胜率', 'Win%')}</span>
             <strong>
               {analytics.wins + analytics.losses > 0 ? `${analytics.winRatePct.toFixed(1)}%` : '--'}
             </strong>
           </div>
           <div className="of-rp-kpi">
-            <span>总净盈亏</span>
+            <span>{t('总净盈亏', 'Net PnL')}</span>
             <strong className={analytics.netPnl >= 0 ? 'of-up' : 'of-down'}>
               {formatMoney(analytics.netPnl, true)} ({formatPct(analytics.netPnlPct, true)})
             </strong>
@@ -774,7 +776,7 @@ export function PaperTradingPanel({
             type="button"
             className="of-ws-icon-btn"
             onClick={onToggleExpanded}
-            title={expanded ? '收起模拟交易面板' : '展开模拟交易面板'}
+            title={expanded ? t('收起模拟交易面板', 'Collapse panel') : t('展开模拟交易面板', 'Expand panel')}
           >
             {expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
           </button>
@@ -783,7 +785,7 @@ export function PaperTradingPanel({
             data-testid="paper-close-btn"
             className="of-ws-icon-btn"
             onClick={onClose}
-            title="隐藏模拟交易面板（后台多品种持仓仍持续撮合）"
+            title={t('隐藏模拟交易面板（后台多品种持仓仍持续撮合）', 'Hide panel (orders keep running in background)')}
           >
             <X size={14} />
           </button>
