@@ -5,7 +5,7 @@
     <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    Open-source self-hosted charting terminal for Crypto, Forex &amp; Indices — real-time K-lines, bar replay, paper trading, Pine Script &amp; AI Agent MCP.<br />
+    Open-source self-hosted charting terminal — pluggable bring-your-own market data, bar replay, paper trading, custom indicator scripting &amp; AI Agent MCP.<br />
     Paired with a lightweight <strong>Rust + Tauri v2</strong> Windows desktop client with native borderless multi-window support.
   </p>
   <p>
@@ -22,14 +22,14 @@
 
 ## Key Features
 
-### 1. Multi-Source Real-Time Market Data & Local Caching
-- **Binance Spot / USDT-M / COIN-M Perpetuals**: covers crypto contracts, metals, and stock perpetuals with **UTC 00:00** daily baseline change calculation, local disk range caching, and upstream `429` rate-limit cooldown protection.
-- **IC Markets cTrader Open API**: forex, indices (`USTEC` / `US30` / `US500`), and precious metals (`XAUUSD` / `XAGUSD`) with automatic token refresh, reconnect logic, and local historical cache fallback during market closures or disconnects.
-- **TradingView Public Feed (`@mathieuc/tradingview`)**: supplementary access to global indices, commodities, and cross-venue reference charts.
+### 1. Pluggable Market Data Architecture (Bring Your Own Data)
+- **Adapter-Based Feed Design**: GZchart does not bundle or redistribute third-party market feeds. If you fork or self-host this project, connect your own licensed exchange, broker, or custom data source through a unified backend bridge (REST historical bar paging + WebSocket real-time tick/bar streaming) normalized into a standard OHLCV schema.
+- **Local Disk Range Caching & Resilience**: built-in local range cache for historical bars, upstream rate-limit (`429`) cooldown protection, automatic reconnect/session renewal hooks, and cached history fallback during market closures or upstream outages.
+- **Flexible Session & Resampling Pipeline**: supports configurable daily baseline change calculations (e.g. **UTC 00:00** reset) and server/client-side bar resampling for arbitrary custom timeframes.
 
 ### 2. Apple Liquid Glass UI, Browser Tab Bar & Multi-Screen Sync
-- **Two-Layer Apple HIG Liquid Glass Chrome**: cohesive Dark & Light themes, enlarged TradingView-scale drawing & tool rails (`52px`), and a unified `46px` chart toolbar with zero redundant controls.
-- **TradingView Desktop-Style Top Tab Bar (`36px`)**:
+- **Two-Layer Apple HIG Liquid Glass Chrome**: cohesive Dark & Light themes, enlarged pro-grade drawing & tool rails (`52px`), and a unified `46px` chart toolbar with zero redundant controls.
+- **Browser-Style Multi-Workspace Top Tab Bar (`36px`)**:
   - Smart labels: preserves custom workspace names, while newly created tabs auto-track live `Symbol · Timeframe`.
   - Inline double-click / `F2` rename (clear and press Enter to revert to auto-tracking), middle-click close, tab duplication, and a **bounded 5-step undo-close stack** with deferred storage cleanup.
   - One-click **pop-out to independent windows** clones an isolated workspace snapshot per window, preventing cross-window drawing/layout overwrites.
@@ -42,13 +42,13 @@
 - Hides desktop-only bars (tab strip, side icon rail, replay, paper trading, export/screenshot) to return **100% of screen width** to the K-line chart.
 - Pairs with Vela's native glass mobile bottom bar, full-width overlay Watchlist/Alerts drawers (auto-close on symbol pick), bottom-sheet Symbol Search modal, `100dvh`, and safe-area inset support.
 
-### 4. Pro Charting, Orderflow & Pine Script
+### 4. Pro Charting, Orderflow & Custom Indicator Scripting
 - **Infinite Left-Drag Historical Paging**: smoothly fetches older bars on demand across live charts, multi-pane layouts, and replay mode (up to `20,000` bars/pane) without interrupting live updates or jumping the viewport.
 - **Go-To-Time (`Alt + G`)**: jump directly to any minute-level `YYYY-MM-DD HH:mm` timestamp with bidirectional range loading and highlight marker.
-- **TradingView-Style Symbol Search Modal**: crisp 3-column alignment, real category & source filters, persistent recent history, favorite stars, and full keyboard navigation (`↑` / `↓` / `Enter` / `Esc`).
+- **Multi-Column Symbol Search Modal**: crisp 3-column alignment, real category & source filters, persistent recent history, favorite stars, and full keyboard navigation (`↑` / `↓` / `Enter` / `Esc`).
 - **Custom Timeframes & Rendering Polish**: create & star arbitrary resampled timeframes, **1px wicks / 0.80 candle body ratio**, customizable **price line** & **crosshair** colors, and **parallel channel midline-only hit selection** to avoid accidental drags.
-- **Orderflow & Position Tools**: toggle **Footprint** charts and **DOM Price Ladder**, plus split Long/Short **4-slider TradingView-style position tools** with axis locking and persistent floating toolbar coordinates.
-- **Productivity Chain**: smart drawing clipboard (`Ctrl + C` / `Ctrl + V` / `Ctrl + Z`), PNG screenshot copy/download (`Shift + click`), zero-leak CSV export (bars + visible indicators), and **Pine Script (v6)** editor with a persistent **Personal Indicators Folder**.
+- **Orderflow & Position Tools**: toggle **Footprint** charts and **DOM Price Ladder**, plus split Long/Short **4-slider risk/reward position tools** with axis locking and persistent floating toolbar coordinates.
+- **Productivity Chain**: smart drawing clipboard (`Ctrl + C` / `Ctrl + V` / `Ctrl + Z`), PNG screenshot copy/download (`Shift + click`), zero-leak CSV export (bars + visible indicators), and a built-in **Custom Indicator Script Editor** with a persistent **Personal Indicators Folder**.
 
 ### 5. Real-Time Paper Trading & Continuous Bar Replay
 - **Real-Time Virtual Account (Paper Trading)**: multi-symbol background matching on live feeds, market & limit/stop pending orders, SL/TP editing, move-to-breakeven, partial close, reverse, configurable leverage / slippage / fee / risk-% sizing, cross-window storage concurrency coordination, and CSV trade log export.
@@ -74,14 +74,14 @@
 
 ## Architecture & Directory Structure
 
-- **Frontend**: React 19 + TypeScript + Vite + `@luxalgo/vela` + `@luxalgo/vela-pinets` + Lucide Icons
+- **Frontend**: React 19 + TypeScript + Vite + `@luxalgo/vela` (with built-in indicator scripting runtime) + Lucide Icons
 - **Backend**: Node.js 22 native HTTP/ESM server + `ws` (market bridge, disk cache, auth, SSE sync, alert engine, MCP API)
 - **Desktop**: Rust + Tauri v2 + WebView2 (`webview2-com` / `windows`)
 
 ```text
 .
 ├── src/                         # Web frontend (VelaHost, multi-window sync, paper trading, UI)
-├── server/                      # Node.js backend (Binance / cTrader / TradingView / Auth / Sync / Alerts)
+├── server/                      # Node.js backend (Market Data Bridge / Disk Cache / Auth / Sync / Alerts / MCP API)
 ├── public/                      # Static assets and brand icons
 ├── desktop-client/              # Rust + Tauri v2 Windows desktop client
 │   ├── releases/V1.04/          # Archived NSIS installer (GZchart_1.0.4_x64-setup.exe)
@@ -107,7 +107,7 @@
    cp .env.example .env
    ```
 
-   Configure `.env` as needed (`SESSION_SECRET` is recommended; add IC Markets cTrader or WeChat push credentials if you use them).
+   Configure `.env` as needed (`SESSION_SECRET` is recommended; add your own market-data provider credentials or optional WeChat push settings if used).
 
 2. **Start backend and frontend dev servers**
 
