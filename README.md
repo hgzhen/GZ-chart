@@ -27,8 +27,7 @@
 - **Local Disk Range Caching & Resilience**: built-in local range cache for historical bars, upstream rate-limit (`429`) cooldown protection, automatic reconnect/session renewal hooks, and cached history fallback during market closures or upstream outages.
 - **Flexible Session & Resampling Pipeline**: supports configurable daily baseline change calculations (e.g. **UTC 00:00** reset) and server/client-side bar resampling for arbitrary custom timeframes.
 
-### 2. Apple Liquid Glass UI, Browser Tab Bar & Multi-Screen Sync
-- **Two-Layer Apple HIG Liquid Glass Chrome**: cohesive Dark & Light themes, enlarged pro-grade drawing & tool rails (`52px`), and a unified `46px` chart toolbar with zero redundant controls.
+### 2. Browser Tab Bar & Multi-Screen Sync
 - **Browser-Style Multi-Workspace Top Tab Bar (`36px`)**:
   - Smart labels: preserves custom workspace names, while newly created tabs auto-track live `Symbol · Timeframe`.
   - Inline double-click / `F2` rename (clear and press Enter to revert to auto-tracking), middle-click close, tab duplication, and a **bounded 5-step undo-close stack** with deferred storage cleanup.
