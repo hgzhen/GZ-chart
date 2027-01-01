@@ -22,6 +22,8 @@ let registered = false;
 let orderflowReplayActive = false;
 let dynamicAlertLabel = '添加价格警报...';
 let lastMenuTarget: { symbol: string; price: number } | null = null;
+let dynamicCopyPriceLabel = '复制价格';
+let lastCopyPriceText: string | null = null;
 let dynamicPaperBuyLabel = '模拟买入';
 let dynamicPaperSellLabel = '模拟卖出';
 let lastPaperMenuTarget: { symbol: string; price: number } | null = null;
@@ -58,6 +60,55 @@ function resolveAlertContextTarget(ctx: WidgetContext): { symbol: string; displa
     display,
     price: snapContextPrice(rawPrice),
   };
+}
+
+function formatCopyPrice(price: number): string {
+  if (!Number.isFinite(price)) return '0';
+  const abs = Math.abs(price);
+  if (abs >= 50) return price.toFixed(2);
+  if (abs >= 2) return price.toFixed(4);
+  if (abs >= 0.01) return price.toFixed(5);
+  if (abs > 0) return price.toFixed(8).replace(/0+$/, '').replace(/\.$/, '');
+  return '0';
+}
+
+function resolveCopyPriceText(ctx: WidgetContext): string | null {
+  if (ctx.pointer?.paneKind === 'study') return null;
+  const fullSym = toFullSymbol(ctx.symbol || '');
+  const rawPrice =
+    ctx.pointer?.price != null && Number.isFinite(ctx.pointer.price)
+      ? ctx.pointer.price
+      : marketPriceBus.getLatestPrice(fullSym);
+  if (rawPrice == null || !Number.isFinite(rawPrice) || rawPrice <= 0) {
+    return null;
+  }
+  return formatCopyPrice(rawPrice);
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to legacy textarea fallback
+  }
+
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function buildFootprintRows(
@@ -454,6 +505,57 @@ export function registerOrderflowPlugins() {
     },
   });
 
+  // 5b. Right-click copy price action (chart body + price axis)
+  registerIcon(
+    'gz-copy-doc',
+    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.2"/><path d="M10.5 5.5V3.2A1.2 1.2 0 0 0 9.3 2H3.2A1.2 1.2 0 0 0 2 3.2v6.1a1.2 1.2 0 0 0 1.2 1.2h2.3"/></svg>'
+  );
+
+  const handleCopyPriceWhen = (ctx: WidgetContext): boolean => {
+    const priceText = resolveCopyPriceText(ctx);
+    if (!priceText) return false;
+    lastCopyPriceText = priceText;
+    dynamicCopyPriceLabel = tf('复制价格 {price}', 'Copy price {price}', { price: priceText });
+    return true;
+  };
+
+  const handleCopyPriceRun = (ctx: WidgetContext): void => {
+    const priceText = resolveCopyPriceText(ctx) ?? lastCopyPriceText;
+    if (!priceText) return;
+    void copyTextToClipboard(priceText).then((ok) => {
+      ctx.toast(
+        ok
+          ? tf('已复制价格 {price}', 'Copied price {price}', { price: priceText })
+          : t('复制价格失败', 'Failed to copy price'),
+        ok ? 'success' : 'error'
+      );
+    });
+  };
+
+  registerWidgetAction({
+    id: 'gz-copy-price-body',
+    target: 'context:body',
+    icon: 'gz-copy-doc',
+    order: -99,
+    get label() {
+      return dynamicCopyPriceLabel;
+    },
+    when: handleCopyPriceWhen,
+    run: handleCopyPriceRun,
+  });
+
+  registerWidgetAction({
+    id: 'gz-copy-price-axis',
+    target: 'context:price-axis',
+    icon: 'gz-copy-doc',
+    order: -50,
+    get label() {
+      return dynamicCopyPriceLabel;
+    },
+    when: handleCopyPriceWhen,
+    run: handleCopyPriceRun,
+  });
+
   // 6. Go-to historical date/time action (time axis + body context menu)
   registerIcon(
     'goto-time',
@@ -487,10 +589,6 @@ export function registerOrderflowPlugins() {
   });
 
   // 7. Drawing Copy / Paste (floating toolbar, context:body, and shared clipboard)
-  registerIcon(
-    'gz-copy-doc',
-    '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.2"/><path d="M10.5 5.5V3.2A1.2 1.2 0 0 0 9.3 2H3.2A1.2 1.2 0 0 0 2 3.2v6.1a1.2 1.2 0 0 0 1.2 1.2h2.3"/></svg>'
-  );
   registerIcon(
     'gz-paste-doc',
     '<svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3H3.8A1.3 1.3 0 0 0 2.5 4.3v8.4A1.3 1.3 0 0 0 3.8 14h8.4a1.3 1.3 0 0 0 1.3-1.3V4.3A1.3 1.3 0 0 0 12.2 3h-1.7"/><rect x="5.5" y="1.8" width="5" height="2.4" rx="0.8"/><path d="M8 6.5v4.6M5.9 9.1 8 11.2l2.1-2.1"/></svg>'
