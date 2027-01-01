@@ -15,6 +15,7 @@
     <img src="https://img.shields.io/badge/Node.js-22-339933?logo=node.js&logoColor=white" alt="Node.js 22" />
     <img src="https://img.shields.io/badge/Tauri-v2-FFC131?logo=tauri&logoColor=black" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/AI_Agent-MCP_Ready-0A84FF" alt="MCP Ready" />
+    <img src="https://img.shields.io/badge/i18n-8_Languages-34C759" alt="8 Languages" />
   </p>
 </div>
 
@@ -82,7 +83,7 @@
 
 ```text
 .
-├── src/                         # Web 前端源码（VelaHost、多窗同步、模拟交易、UI 组件）
+├── src/                         # Web 前端源码（VelaHost、8 语言国际化、多窗同步、模拟交易、UI 组件）
 ├── server/                      # Node.js 后端源码（鉴权 / 同步 / 告警 / MCP 接口）
 │   ├── providers/               # 内置公共行情插件（registry.mjs、_diskCache.mjs、binance.mjs、okx.mjs、bybit.mjs）
 │   └── providers.local/         # 可选外部/私有行情插件目录（gitignored，不随仓库提交）
@@ -238,6 +239,17 @@ npx @tauri-apps/cli build
 
 ---
 
-## 多语言支持说明
+## 多语言支持（i18n）
 
-目前 GZchart 自定义外壳界面默认固定为**简体中文（`zh-Hans`）**，尚未提供界面语言切换开关。底层 `@luxalgo/vela` 图表引擎原生支持多语言（含 `en`、`zh-Hans` 及运行时 `ws.setLocale(...)`），后续如需支持中英双语切换，只需将外壳文案抽离为轻量词典并联动 `ws.setLocale(...)` 即可平滑接入。
+GZchart 原生内置 **8 种界面与图表引擎语言**。点击 **图表设置 → 语言（Language）**（`⚙` → **Language**）即可实时切换，无需刷新页面即可同步更新 `@luxalgo/vela` 图表引擎、顶栏、侧边栏、设置弹窗、模拟交易与搜索面板。语言偏好自动保存至 `localStorage` 并跨标签页/多窗口同步，非默认语言包（`src/i18n/locales/*` 与 `@luxalgo/vela/locales/*`）按需懒加载。
+
+| 语言 | 原生名称 | 语言代码 |
+| :--- | :--- | :--- |
+| 简体中文 | 简体中文 | `zh-Hans` |
+| 繁体中文 | 繁體中文 | `zh-Hant` |
+| 英语 | English | `en` |
+| 日语 | 日本語 | `ja` |
+| 韩语 | 한국어 | `ko` |
+| 西班牙语 | Español | `es` |
+| 葡萄牙语（巴西） | Português | `pt-BR` |
+| 法语 | Français | `fr` |

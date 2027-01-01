@@ -15,6 +15,7 @@
     <img src="https://img.shields.io/badge/Node.js-22-339933?logo=node.js&logoColor=white" alt="Node.js 22" />
     <img src="https://img.shields.io/badge/Tauri-v2-FFC131?logo=tauri&logoColor=black" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/AI_Agent-MCP_Ready-0A84FF" alt="MCP Ready" />
+    <img src="https://img.shields.io/badge/i18n-8_Languages-34C759" alt="8 Languages" />
   </p>
 </div>
 
@@ -82,7 +83,7 @@
 
 ```text
 .
-├── src/                         # Web frontend (VelaHost, multi-window sync, paper trading, UI)
+├── src/                         # Web frontend (VelaHost, 8-language i18n, multi-window sync, paper trading, UI)
 ├── server/                      # Node.js backend (Auth / Sync / Alerts / MCP API)
 │   ├── providers/               # Built-in public plugins (registry.mjs, _diskCache.mjs, binance.mjs, okx.mjs, bybit.mjs)
 │   └── providers.local/         # Optional external/private plugins (gitignored, not in repo)
@@ -236,6 +237,17 @@ npx @tauri-apps/cli build
 
 ---
 
-## Localization Status
+## Multi-Language Support (i18n)
 
-GZchart's custom shell UI is currently written in **Simplified Chinese (`zh-Hans`)**. The underlying `@luxalgo/vela` charting engine natively supports multiple locales (`en`, `zh-Hans`, runtime `ws.setLocale(...)`), so a built-in `zh-Hans / English` toggle is straightforward to add when needed.
+GZchart natively supports **8 interface & chart engine languages**. Open **Chart Settings → Language** (`⚙` → **Language**) to switch instantly without reloading the page — updating the `@luxalgo/vela` engine, topbar, side panels, settings dialog, paper trading, and search modal together. Preferences persist automatically in `localStorage` and sync across tabs/windows, while non-default locale packs (`src/i18n/locales/*` and `@luxalgo/vela/locales/*`) are lazy-loaded on demand.
+
+| Language | Native Name | Locale Code |
+| :--- | :--- | :--- |
+| Simplified Chinese | 简体中文 | `zh-Hans` |
+| Traditional Chinese | 繁體中文 | `zh-Hant` |
+| English | English | `en` |
+| Japanese | 日本語 | `ja` |
+| Korean | 한국어 | `ko` |
+| Spanish | Español | `es` |
+| Portuguese (Brazil) | Português | `pt-BR` |
+| French | Français | `fr` |
