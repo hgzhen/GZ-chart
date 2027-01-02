@@ -1,6 +1,15 @@
 const ja: Record<string, string> = {
   // Language Settings Tab
   'Language': '言語',
+  // Desktop App Download
+  'Desktop App': 'デスクトップ版',
+  'Native multi-window & <1ms sync': 'ネイティブ複数ウィンドウ & <1ms 同期',
+  'Per-window GPU sleep when minimized': '最小化時はウィンドウ単位で GPU スリープ',
+  'Global Alt+Q show / hide shortcut': 'Alt+Q で全体を一括表示 / 非表示',
+  'Download ({version})': 'ダウンロード ({version})',
+  'Direct download': '直接ダウンロード',
+  'GitHub source': 'GitHub 公式ソース',
+  'GitHub Releases': 'GitHub リリース履歴',
   // Chart Templates
   'Templates': 'テンプレート',
   'Save or apply chart color templates': 'チャート配色テンプレートを保存または適用',

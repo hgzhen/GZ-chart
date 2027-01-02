@@ -1,6 +1,15 @@
 const es: Record<string, string> = {
   // Language Settings Tab
   'Language': 'Idioma',
+  // Desktop App Download
+  'Desktop App': 'App escritorio',
+  'Native multi-window & <1ms sync': 'Multiventana nativa y sincronización <1ms',
+  'Per-window GPU sleep when minimized': 'Suspensión GPU por ventana al minimizar',
+  'Global Alt+Q show / hide shortcut': 'Atajo global Alt+Q mostrar / ocultar',
+  'Download ({version})': 'Descargar ({version})',
+  'Direct download': 'Descarga directa',
+  'GitHub source': 'Fuente de GitHub',
+  'GitHub Releases': 'Versiones en GitHub',
   // Chart Templates
   'Templates': 'Plantillas',
   'Save or apply chart color templates': 'Guardar o aplicar plantillas de color del gráfico',

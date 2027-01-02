@@ -22,9 +22,133 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const CACHE_ROOT = path.join(__dirname, '.cache');
+const DOWNLOADS_DIR = path.resolve(
+  process.env.DESKTOP_DOWNLOADS_DIR || path.join(__dirname, '.downloads')
+);
+const LOCAL_RELEASES_DIR = path.join(ROOT_DIR, 'desktop-client', 'releases');
+const ALLOWED_INSTALLER_EXTS = new Set(['.exe', '.msi', '.zip', '.dmg', '.appimage']);
+const DEFAULT_DESKTOP_GITHUB_RELEASES_URL =
+  'https://github.com/hgzhen/GZ-chart/tree/main/desktop-client/releases';
+const DEFAULT_DESKTOP_GITHUB_FILE_URL =
+  'https://github.com/hgzhen/GZ-chart/raw/main/desktop-client/releases/V1.04/GZchart_1.0.4_x64-setup.exe';
 const PORT = Number(process.env.PORT || 3001);
 
 loadEnvFile(ROOT_DIR);
+
+function parseInstallerVersion(fileName, fallbackDir = '') {
+  const m = String(fileName || '').match(/(\d+\.\d+\.\d+)/);
+  if (m) return `V${m[1]}`;
+  const d = String(fallbackDir || '').match(/^(V?\d+(?:\.\d+)*)$/i);
+  if (d) return d[1].toUpperCase().startsWith('V') ? d[1].toUpperCase() : `V${d[1]}`;
+  return 'V1.04';
+}
+
+function findHostedInstaller() {
+  try {
+    if (fs.existsSync(DOWNLOADS_DIR) && fs.statSync(DOWNLOADS_DIR).isDirectory()) {
+      const files = fs
+        .readdirSync(DOWNLOADS_DIR)
+        .filter((f) => !f.startsWith('.') && (f.toLowerCase().endsWith('.exe') || f.toLowerCase().endsWith('.msi')))
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      if (files.length > 0) {
+        const fileName = files[0];
+        const filePath = path.join(DOWNLOADS_DIR, fileName);
+        const stat = fs.statSync(filePath);
+        if (stat.isFile()) {
+          return {
+            filePath,
+            fileName,
+            fileSizeBytes: stat.size,
+            version: parseInstallerVersion(fileName),
+          };
+        }
+      }
+    }
+  } catch {
+    // ignore unreadable downloads dir
+  }
+
+  try {
+    if (fs.existsSync(LOCAL_RELEASES_DIR) && fs.statSync(LOCAL_RELEASES_DIR).isDirectory()) {
+      const dirs = fs
+        .readdirSync(LOCAL_RELEASES_DIR)
+        .filter((d) => /^v?\d+/i.test(d))
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const dir of dirs) {
+        const fullDir = path.join(LOCAL_RELEASES_DIR, dir);
+        if (!fs.statSync(fullDir).isDirectory()) continue;
+        const files = fs
+          .readdirSync(fullDir)
+          .filter((f) => !f.startsWith('.') && (f.toLowerCase().endsWith('.exe') || f.toLowerCase().endsWith('.msi')))
+          .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+        if (files.length > 0) {
+          const fileName = files[0];
+          const filePath = path.join(fullDir, fileName);
+          const stat = fs.statSync(filePath);
+          if (stat.isFile()) {
+            return {
+              filePath,
+              fileName,
+              fileSizeBytes: stat.size,
+              version: parseInstallerVersion(fileName, dir),
+            };
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore unreadable releases dir
+  }
+
+  return null;
+}
+
+function getDesktopDownloadMeta() {
+  const rawUrl = (process.env.DESKTOP_DOWNLOAD_URL || '').trim();
+  if (rawUrl.toLowerCase() === 'off' || rawUrl.toLowerCase() === 'false') {
+    return { enabled: false };
+  }
+  const githubUrl = (process.env.DESKTOP_GITHUB_RELEASES_URL || DEFAULT_DESKTOP_GITHUB_RELEASES_URL).trim();
+  const envVersion = (process.env.DESKTOP_APP_VERSION || '').trim();
+  const hosted = findHostedInstaller();
+
+  if (rawUrl) {
+    return {
+      enabled: true,
+      version: envVersion || hosted?.version || 'V1.04',
+      platform: 'Windows 10/11 (x64)',
+      fileName: hosted?.fileName || 'GZchart_1.0.4_x64-setup.exe',
+      fileSizeBytes: hosted?.fileSizeBytes ?? null,
+      downloadUrl: rawUrl,
+      source: 'custom',
+      githubUrl,
+    };
+  }
+
+  if (hosted) {
+    return {
+      enabled: true,
+      version: envVersion || hosted.version,
+      platform: 'Windows 10/11 (x64)',
+      fileName: hosted.fileName,
+      fileSizeBytes: hosted.fileSizeBytes,
+      downloadUrl: `/downloads/${encodeURIComponent(hosted.fileName)}`,
+      source: 'self-hosted',
+      githubUrl,
+    };
+  }
+
+  return {
+    enabled: true,
+    version: envVersion || 'V1.04',
+    platform: 'Windows 10/11 (x64)',
+    fileName: 'GZchart_1.0.4_x64-setup.exe',
+    fileSizeBytes: null,
+    downloadUrl: DEFAULT_DESKTOP_GITHUB_FILE_URL,
+    source: 'github',
+    githubUrl,
+  };
+}
 await initProviderRegistry({ rootDir: ROOT_DIR, serverDir: __dirname, cacheRoot: CACHE_ROOT });
 
 // Simple TTL caches
@@ -273,6 +397,76 @@ const server = http.createServer(async (req, res) => {
               message: body?.message,
             });
       sendJson(res, result.ok ? 200 : 502, result);
+      return;
+    }
+
+    if (pathname === '/api/app/download-info' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=60',
+      });
+      res.end(JSON.stringify(getDesktopDownloadMeta()));
+      return;
+    }
+
+    if (pathname.startsWith('/downloads/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      const rawName = pathname.slice('/downloads/'.length);
+      let decodedName = '';
+      try {
+        decodedName = decodeURIComponent(rawName);
+      } catch {
+        sendJson(res, 400, { error: 'Invalid filename' });
+        return;
+      }
+      if (
+        !decodedName ||
+        decodedName.includes('/') ||
+        decodedName.includes('\\') ||
+        decodedName.includes('..') ||
+        decodedName.startsWith('.')
+      ) {
+        sendJson(res, 400, { error: 'Invalid filename' });
+        return;
+      }
+      const ext = path.extname(decodedName).toLowerCase();
+      if (!ALLOWED_INSTALLER_EXTS.has(ext)) {
+        sendJson(res, 404, { error: 'Installer not found' });
+        return;
+      }
+
+      let targetPath = null;
+      const hosted = findHostedInstaller();
+      if (hosted && hosted.fileName === decodedName) {
+        targetPath = hosted.filePath;
+      } else {
+        const candidate = path.resolve(DOWNLOADS_DIR, decodedName);
+        if (
+          candidate.startsWith(DOWNLOADS_DIR + path.sep) &&
+          fs.existsSync(candidate) &&
+          fs.statSync(candidate).isFile()
+        ) {
+          targetPath = candidate;
+        }
+      }
+
+      if (!targetPath) {
+        sendJson(res, 404, { error: 'Installer not found' });
+        return;
+      }
+
+      const stat = fs.statSync(targetPath);
+      const safeHeaderName = path.basename(targetPath).replace(/["\r\n]/g, '');
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(stat.size),
+        'Content-Disposition': `attachment; filename="${safeHeaderName}"`,
+        'Cache-Control': 'public, max-age=300',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      fs.createReadStream(targetPath).pipe(res);
       return;
     }
 

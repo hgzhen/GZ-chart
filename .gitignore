@@ -4,6 +4,7 @@ dist/
 .env.local
 server/.cache/
 server/.data/
+server/.downloads/
 server/providers.local/
 *.log
 *.tsbuildinfo

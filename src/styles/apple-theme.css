@@ -534,6 +534,197 @@ html[data-of-theme='light'] .of-browser-tab.active {
   display: none;
 }
 
+/* Desktop App Download Button & Liquid Glass Popover Card (web-only) */
+.of-dl-app-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--of-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--of-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--ap-dur-fast) var(--ap-ease),
+    border-color var(--ap-dur-fast) var(--ap-ease),
+    color var(--ap-dur-fast) var(--ap-ease);
+}
+
+.of-dl-app-btn:hover,
+.of-dl-app-btn.open {
+  background: rgba(41, 98, 255, 0.16);
+  border-color: rgba(41, 98, 255, 0.45);
+  color: #6ea8fe;
+}
+
+html[data-of-theme='light'] .of-dl-app-btn {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(60, 60, 67, 0.16);
+  color: #1c1c1e;
+}
+
+html[data-of-theme='light'] .of-dl-app-btn:hover,
+html[data-of-theme='light'] .of-dl-app-btn.open {
+  background: rgba(41, 98, 255, 0.1);
+  border-color: rgba(41, 98, 255, 0.35);
+  color: #1d4ed8;
+}
+
+.of-dl-app-card {
+  position: fixed;
+  z-index: 2000;
+  width: 296px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--ap-glass-bg, rgba(24, 24, 28, 0.88));
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--of-border);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+  color: var(--of-text);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+html[data-of-theme='light'] .of-dl-app-card {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(60, 60, 67, 0.14);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.14);
+}
+
+.of-dl-app-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.of-dl-app-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  object-fit: cover;
+}
+
+.of-dl-app-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.of-dl-app-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.of-dl-app-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--of-text);
+}
+
+.of-dl-app-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(41, 98, 255, 0.16);
+  color: #6ea8fe;
+}
+
+html[data-of-theme='light'] .of-dl-app-badge {
+  background: rgba(41, 98, 255, 0.1);
+  color: #1d4ed8;
+}
+
+.of-dl-app-sub {
+  font-size: 11.5px;
+  color: var(--of-text-muted);
+  line-height: 1.25;
+}
+
+.of-dl-app-features {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.of-dl-app-features li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--of-text);
+}
+
+.of-dl-app-features li svg {
+  color: #34c759;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.of-dl-app-primary {
+  height: 36px;
+  border-radius: 10px;
+  background: #2962ff;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background var(--ap-dur-fast) var(--ap-ease),
+    transform var(--ap-dur-fast) var(--ap-ease);
+}
+
+.of-dl-app-primary:hover {
+  background: #1e54e7;
+}
+
+.of-dl-app-primary:active {
+  transform: scale(0.985);
+}
+
+.of-dl-app-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 11.5px;
+  color: var(--of-text-muted);
+}
+
+.of-dl-app-gh-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--of-text-muted);
+  text-decoration: none;
+  transition: color var(--ap-dur-fast) var(--ap-ease);
+}
+
+.of-dl-app-gh-link:hover {
+  color: var(--of-text);
+}
+
 /* Ensure both V1.03 (.of-ws-strip) and V1.04 (.of-browser-tabbar) titlebar controls fit flush-right in 36px tab bar */
 .of-browser-tabbar.gz-desktop-integrated {
   padding-right: 0 !important;

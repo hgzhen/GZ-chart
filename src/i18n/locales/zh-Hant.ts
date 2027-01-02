@@ -1,6 +1,15 @@
 const zhHant: Record<string, string> = {
   // Language Settings Tab
   'Language': '語言',
+  // Desktop App Download
+  'Desktop App': '下載桌面版',
+  'Native multi-window & <1ms sync': '原生多視窗與 <1ms 多螢幕聯動',
+  'Per-window GPU sleep when minimized': '最小化按視窗 GPU 休眠，省電不斷線',
+  'Global Alt+Q show / hide shortcut': '快速鍵 Alt+Q 全域喚出 / 隱藏',
+  'Download ({version})': '立即下載 ({version})',
+  'Direct download': '本站高速直鏈',
+  'GitHub source': 'GitHub 官方來源',
+  'GitHub Releases': 'GitHub 歷史版本',
   // Chart Templates
   'Templates': '範本',
   'Save or apply chart color templates': '儲存或套用圖表配色範本',

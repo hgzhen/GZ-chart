@@ -1,6 +1,15 @@
 const ko: Record<string, string> = {
   // Language Settings Tab
   'Language': '언어',
+  // Desktop App Download
+  'Desktop App': '데스크톱 앱',
+  'Native multi-window & <1ms sync': '네이티브 멀티윈도우 및 <1ms 동기화',
+  'Per-window GPU sleep when minimized': '최소화 시 창별 GPU 절전 모드',
+  'Global Alt+Q show / hide shortcut': 'Alt+Q 전역 표시 / 숨김 단축키',
+  'Download ({version})': '다운로드 ({version})',
+  'Direct download': '직접 다운로드',
+  'GitHub source': 'GitHub 공식 소스',
+  'GitHub Releases': 'GitHub 이전 버전',
   // Chart Templates
   'Templates': '템플릿',
   'Save or apply chart color templates': '차트 색상 템플릿 저장 또는 적용',

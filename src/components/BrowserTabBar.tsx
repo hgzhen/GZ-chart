@@ -12,6 +12,7 @@ import {
   type SyncGroupsConfig,
 } from '../chart/multiWindowSync';
 import { t, tf, useLocale } from '../i18n';
+import { DesktopDownloadButton } from './DesktopDownloadButton';
 
 export interface BrowserTabBarProps {
   tabs: WorkspaceTab[];
@@ -373,7 +374,9 @@ export function BrowserTabBar({
 
         <div className="of-browser-tabbar-drag-spacer" />
 
-        <div className="of-browser-tabbar-right of-ws-strip-right" />
+        <div className="of-browser-tabbar-right of-ws-strip-right">
+          <DesktopDownloadButton />
+        </div>
       </div>
 
       {ctxMenu && ctxTab && (

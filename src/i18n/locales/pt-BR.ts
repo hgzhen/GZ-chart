@@ -1,6 +1,15 @@
 const ptBR: Record<string, string> = {
   // Language Settings Tab
   'Language': 'Idioma',
+  // Desktop App Download
+  'Desktop App': 'App desktop',
+  'Native multi-window & <1ms sync': 'Múltiplas janelas nativas e sync <1ms',
+  'Per-window GPU sleep when minimized': 'Suspensão de GPU por janela ao minimizar',
+  'Global Alt+Q show / hide shortcut': 'Atalho global Alt+Q mostrar / ocultar',
+  'Download ({version})': 'Baixar ({version})',
+  'Direct download': 'Download direto',
+  'GitHub source': 'Fonte GitHub',
+  'GitHub Releases': 'Versões no GitHub',
   // Chart Templates
   'Templates': 'Modelos',
   'Save or apply chart color templates': 'Salvar ou aplicar modelos de cores do gráfico',

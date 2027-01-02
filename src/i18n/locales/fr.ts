@@ -1,6 +1,15 @@
 const fr: Record<string, string> = {
   // Language Settings Tab
   'Language': 'Langue',
+  // Desktop App Download
+  'Desktop App': 'App bureau',
+  'Native multi-window & <1ms sync': 'Multi-fenêtres natif et sync <1ms',
+  'Per-window GPU sleep when minimized': 'Veille GPU par fenêtre une fois réduite',
+  'Global Alt+Q show / hide shortcut': 'Raccourci global Alt+Q afficher / masquer',
+  'Download ({version})': 'Télécharger ({version})',
+  'Direct download': 'Téléchargement direct',
+  'GitHub source': 'Source GitHub',
+  'GitHub Releases': 'Versions GitHub',
   // Chart Templates
   'Templates': 'Modèles',
   'Save or apply chart color templates': 'Enregistrer ou appliquer des modèles de couleur',
